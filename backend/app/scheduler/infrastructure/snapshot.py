@@ -563,6 +563,7 @@ async def load_snapshot(
         school_rules=rule_effects.school_rules,
         draft=draft,
         swaps=rule_effects.swaps,
+        rule_unavailable=rule_effects.unavailable,
         published_groups=published_groups,
     )
     try:
@@ -2566,6 +2567,7 @@ async def _load_baseline(
     school_rules: SchoolRuleSet | None,
     draft: Callable[..., PlanningSnapshot] | None = None,
     swaps: tuple[DaySwap, ...] = (),
+    rule_unavailable: Sequence[Unavailability] = (),
     published_groups: Sequence[GroupLesson] = (),
 ) -> tuple[
     tuple[ScheduledLesson, ...],
@@ -2741,6 +2743,9 @@ async def _load_baseline(
                 calendar.periods,
                 published_groups,
                 hours,
+                evicted=_evicted_by_swaps(
+                    published, staying, keep, unavailable, rule_unavailable, swaps
+                ),
             )
         baseline = _reproject_baseline(
             keep(baseline),
@@ -2785,6 +2790,29 @@ async def _load_baseline(
         school_rules,
         shared_room_ids,
     )
+
+
+def _evicted_by_swaps(
+    published: Sequence[ScheduledLesson],
+    staying: Sequence[ScheduledLesson],
+    keep: Callable[..., tuple[ScheduledLesson, ...]],
+    unavailable: Sequence[Unavailability],
+    rule_unavailable: Sequence[Unavailability],
+    swaps: Sequence[DaySwap],
+) -> frozenset[int]:
+    """The lessons of a new date that only the marks of the old weekday take away."""
+    swapped = {(swap.teacher_id, swap.target) for swap in swaps}
+    rules = set(rule_unavailable)
+    without_marks = tuple(
+        row
+        for row in unavailable
+        if row.resource_type is not UnavailableResource.TEACHER
+        or (row.resource_id, row.period.school_date) not in swapped
+        or row in rules
+    )
+    return frozenset(row.lesson_id for row in keep(published, unavailable=without_marks)) - {
+        row.lesson_id for row in staying
+    }
 
 
 def _hours_outside_plan(

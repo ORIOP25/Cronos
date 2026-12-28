@@ -7,7 +7,8 @@ stability window, and nothing else new enters the window.
 import random
 from dataclasses import replace
 from datetime import UTC, datetime, time
-from itertools import combinations
+from functools import cache
+from itertools import combinations, permutations
 
 import pytest
 
@@ -811,6 +812,65 @@ def test_a_gap_of_another_cause_is_not_of_the_swap(cause):
     assert found == ()
 
 
+def test_the_hour_without_a_gap_still_obeys_every_rule():
+    """At 10:10 a limit of simultaneous lessons is already full."""
+    units = [
+        assignment(1, minutes=60),
+        assignment(3, teacher=2, minutes=2 * 60),
+        assignment(4, classes=(3,), teacher=4, minutes=60),
+    ]
+    limit = SimultaneousLimit((1, 4), (day(WEDNESDAY),), 1)
+    published = [
+        lesson(1, 1, MONDAY, HALF_TWELVE),
+        lesson(2, 3, WEDNESDAY),
+        lesson(3, 3, WEDNESDAY, ELEVEN, position=1),
+        lesson(4, 4, WEDNESDAY, TEN_TEN),
+    ]
+    built = school(units, school_rules=SchoolRuleSet(simultaneous_limits=(limit,)))
+
+    _, moves = relocate(built, published)
+
+    assert places(moves) == {1: on(WEDNESDAY, HALF_TWELVE)}
+
+
+def test_the_exception_has_only_the_minutes_that_the_swap_opened():
+    """The swap opens an hour on Monday; the generation then takes another lesson away."""
+    units = [assignment(1, minutes=60), assignment(3, teacher=2, minutes=3 * 60)]
+    published = [
+        lesson(1, 3, MONDAY),
+        lesson(2, 1, MONDAY, TEN_TEN),
+        lesson(3, 3, MONDAY, ELEVEN, position=1),
+        lesson(4, 3, MONDAY, HALF_TWELVE, position=2),
+    ]
+
+    _, found = _swap_result(school(units), published, removed=(3,))
+
+    assert found == (ScheduleException("SWAP_GAP", 1, day(MONDAY), 60),)
+
+
+def test_two_swaps_into_one_day_never_take_the_hour_that_the_other_needs():
+    """Teacher 1 closes the gap at 10:10, the only hour that teacher 2 has."""
+    units = [
+        assignment(1, minutes=60),
+        assignment(2, teacher=2, minutes=60),
+        assignment(3, teacher=3, minutes=60),
+        assignment(4, classes=(3,), teacher=2, minutes=3 * 60),
+    ]
+    published = [
+        lesson(1, 1, MONDAY, ELEVEN),
+        lesson(2, 2, MONDAY, TEN_TEN),
+        lesson(3, 3, WEDNESDAY),
+        *(
+            lesson(4 + n, 4, WEDNESDAY, start, position=n)
+            for n, start in enumerate((NINE, ELEVEN, HALF_TWELVE))
+        ),
+    ]
+
+    _, moves = relocate(school(units), published, teachers=(1, 2))
+
+    assert places(moves) == {1: on(WEDNESDAY, ELEVEN), 2: on(WEDNESDAY, TEN_TEN, 2)}
+
+
 LONG_DAY = tuple(time(hour) for hour in (8, 9, 10, 11, 12, 14, 15, 16, 17))
 
 
@@ -854,6 +914,38 @@ def test_the_search_for_fewer_gaps_never_moves_fewer_lessons(monkeypatch):
     _, moves = _long_day(monkeypatch, monday, busy)
 
     assert len(moves) == 7
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_no_other_arrangement_of_several_classes_opens_fewer_gaps(seed, monkeypatch):
+    rng = random.Random(seed)
+    classes = (1, 3, 4)
+    monday = [(hour.hour, rng.choice(classes)) for hour in sorted(rng.sample(LONG_DAY, 4))]
+    busy = {row: sorted(hour.hour for hour in rng.sample(LONG_DAY, 3)) for row in classes}
+
+    target, moves = _long_day(monkeypatch, monday, busy)
+
+    @cache
+    def minutes(class_id, hours):
+        rows = [period(WEDNESDAY, time(hour), B1) for hour in (*busy[class_id], *hours)]
+        return class_day_gap_minutes(target, class_id, day(WEDNESDAY), rows)
+
+    def gaps(hours):
+        return sum(
+            minutes(
+                row,
+                frozenset(hour for hour, (_, own) in zip(hours, monday, strict=True) if own == row),
+            )
+            for row in classes
+        )
+
+    assert len(moves) == len(monday)
+    chosen = [moves[number].period.start_local.hour for number in range(1, len(monday) + 1)]
+    assert gaps(chosen) == min(
+        gaps(hours)
+        for hours in permutations([row.hour for row in LONG_DAY], len(monday))
+        if all(hour not in busy[own] for hour, (_, own) in zip(hours, monday, strict=True))
+    )
 
 
 @pytest.mark.parametrize("seed", range(60))

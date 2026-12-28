@@ -1754,3 +1754,136 @@ async def test_a_venue_room_is_shared_only_for_an_activity(db_session, seats):
     expected = set() if seats == 40 else {gym.id}
     assert snapshot.shared_room_ids == expected
     assert ("shared_room_ids" in snapshot_to_dict(snapshot)) is bool(expected)
+
+
+@pytest.mark.parametrize("record", ["taught", "absence", "substituted"])
+async def test_a_day_swap_counts_a_recorded_lesson_only_when_the_class_has_it(db_session, record):
+    """Tuesday 9:00 has a record; the swap can only bring the other lesson to 11:00."""
+    seed = await _school(db_session, f"swap_gap_{record}", module_minutes=300)
+    organization_id, teacher_id = seed.organization.id, seed.assignment.teacher_id
+    version = await add_version(db_session, seed, approved_at=NOW)
+    source = FIRST + timedelta(days=7)
+    await _publish(db_session, seed, version, {"101": (SECOND, 0), "102": (source, 1)})
+    seed.state.active_schedule_version_id = str(version.id)
+    seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
+    db_session.add_all(
+        models.Timeslot(
+            organization_id=organization_id,
+            day_of_week=SECOND.weekday(),
+            start_time=time(hour),
+            end_time=time(hour, 50),
+        )
+        for hour in (10, 11)
+    )
+    await db_session.commit()
+    now = datetime.combine(SECOND, time(8, 55), tzinfo=UTC)
+    lesson = await db_session.scalar(
+        select(SchedulerLessonV1).where(
+            SchedulerLessonV1.organization_id == organization_id,
+            SchedulerLessonV1.stable_key == "101",
+        )
+    )
+    await _log(
+        db_session, seed, lesson, "COMPLETED" if record == "taught" else "OCCURRENCE", now_utc=now
+    )
+    if record == "substituted":
+        db_session.add(
+            models.OperationalScheduleBlock(
+                organization_id=organization_id,
+                origin_kind=models.OperationalBlockOrigin.V1,
+                source_occurrence_revision=1,
+                source_v1_lesson_log_id=await db_session.scalar(
+                    select(SchedulerLessonLogV1.id).where(
+                        SchedulerLessonLogV1.lesson_id == lesson.id
+                    )
+                ),
+                substitute_curricular_assignment_id=seed.assignment.id,
+                date=SECOND,
+                timeslot_id=await db_session.scalar(
+                    select(models.Timeslot.id).where(
+                        models.Timeslot.organization_id == organization_id,
+                        models.Timeslot.day_of_week == SECOND.weekday(),
+                        models.Timeslot.start_time == time(9),
+                    )
+                ),
+                class_id=seed.class_.id,
+                teacher_id=teacher_id,
+                subject_id=seed.assignment.subject_id,
+                status=models.OperationalBlockStatus.ACTIVE,
+                execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+            )
+        )
+    await db_session.commit()
+    teacher = [{"teacher_id": teacher_id}]
+    await _add_rule(
+        db_session,
+        organization_id,
+        teacher,
+        starts_on=SECOND,
+        ends_on=SECOND,
+        start_time=time(10),
+        end_time=time(10, 50),
+    )
+    await _add_rule(db_session, organization_id, teacher, **_swap(source, SECOND))
+
+    snapshot = (await _load(db_session, seed, now=now)).snapshot
+
+    [moved] = snapshot.baseline_lessons
+    assert (moved.period.school_date, moved.period.start_local) == (SECOND, time(11))
+    found = [(row.class_id, row.day, row.before, row.opened) for row in snapshot.swap_gaps]
+    assert found == ([] if record == "absence" else [(seed.class_.id, SECOND, 0, 50)])
+
+
+async def test_a_gap_left_by_a_lesson_that_the_old_weekday_forbids_is_of_the_swap(db_session):
+    """The teacher never teaches Monday at 10:00: a Tuesday read as a Monday loses that hour."""
+    seed = await _school(db_session, "swap_evicts", module_minutes=300)
+    organization_id = seed.organization.id
+    version = await add_version(db_session, seed, approved_at=NOW)
+    source = FIRST + timedelta(days=7)
+    lessons = {"101": (SECOND, 0, 8), "102": (SECOND, 1, 9), "103": (SECOND, 2, 10)}
+    await _publish(db_session, seed, version, {**lessons, "104": (source, 3)})
+    db_session.add_all(
+        models.Timeslot(
+            organization_id=organization_id,
+            day_of_week=weekday,
+            start_time=time(hour),
+            end_time=time(hour, 50),
+        )
+        for weekday in (source.weekday(), SECOND.weekday())
+        for hour in (10, 11)
+    )
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    teacher.availability_submitted = True
+    await db_session.flush()
+    slots = await db_session.execute(
+        select(models.Timeslot.id, models.Timeslot.day_of_week, models.Timeslot.start_time).where(
+            models.Timeslot.organization_id == organization_id
+        )
+    )
+    db_session.add_all(
+        models.Availability(
+            organization_id=organization_id,
+            teacher_id=teacher.id,
+            timeslot_id=slot_id,
+            score=2,
+            week=1,
+        )
+        for slot_id, weekday, start in slots
+        if (weekday, start) != (source.weekday(), time(10))
+    )
+    await db_session.commit()
+    before = (await _load(db_session, seed)).snapshot
+    assert len(before.baseline_lessons) == 4
+    await _add_rule(
+        db_session,
+        organization_id,
+        [{"teacher_id": seed.assignment.teacher_id}],
+        **_swap(source, SECOND),
+    )
+
+    snapshot = (await _load(db_session, seed)).snapshot
+
+    kept = [row.period.start_local for row in snapshot.baseline_lessons]
+    assert kept == [time(9), time(11)]
+    found = [(row.class_id, row.day, row.before, row.opened) for row in snapshot.swap_gaps]
+    assert found == [(seed.class_.id, SECOND, 0, 50)]
