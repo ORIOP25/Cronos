@@ -202,3 +202,54 @@ def test_the_small_absence_has_at_most_eleven_lessons():
     rows = lessons(*[(0, 7)] * 12, *[(1, 8)] * 11, *[(2, 9)] * 5, *[(9, 9)] * 20)
 
     assert p5.busiest_teacher(rows, MONDAY, at_most=11) == 8
+
+
+def _piece(day, module, offset, *, lost=False, minutes=60):
+    return p5.Piece(MONDAY + timedelta(days=day), module, offset, minutes, lost)
+
+
+@pytest.mark.parametrize(
+    ("pieces", "unplaced", "whole"),
+    [
+        pytest.param(
+            [_piece(0, 1, 60), _piece(1, 1, 120, lost=True), _piece(2, 1, 120), _piece(3, 2, 0)],
+            0,
+            True,
+            id="the-next-lesson-takes-the-place-of-the-lost-one",
+        ),
+        pytest.param(
+            [_piece(0, 1, 60), _piece(1, 1, 120, lost=True), _piece(3, 2, 0), _piece(4, 2, 60)],
+            0,
+            False,
+            id="a-module-that-ends-too-early",
+        ),
+        pytest.param(
+            [_piece(0, 1, 60), _piece(1, 1, 120, lost=True), _piece(2, 1, 180), _piece(3, 2, 0)],
+            0,
+            False,
+            id="a-jump",
+        ),
+        pytest.param(
+            [_piece(0, 1, 60), _piece(1, 1, 120, lost=True), _piece(2, 1, 120)],
+            0,
+            False,
+            id="an-hour-that-nobody-counts",
+        ),
+        pytest.param(
+            [_piece(0, 1, 60), _piece(1, 1, 120, lost=True), _piece(2, 1, 120)],
+            60,
+            True,
+            id="an-hour-to-place",
+        ),
+        pytest.param(
+            [_piece(0, 1, 60), _piece(1, 1, 120), _piece(2, 2, 0)],
+            60,
+            False,
+            id="no-lost-lesson-explains-nothing",
+        ),
+    ],
+)
+def test_the_modules_of_an_edited_subject_go_on_without_the_lost_lesson(pieces, unplaced, whole):
+    modules, given_before = [(1, 180), (2, 120)], {1: 60}
+
+    assert p5.goes_on_without_the_lost(pieces, modules, given_before, unplaced) is whole

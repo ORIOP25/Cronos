@@ -102,6 +102,45 @@ def added(before: Iterable[Complaint], after: Iterable[Complaint]) -> dict[Any, 
     return dict(about(after) - about(before))
 
 
+@dataclass(frozen=True)
+class Piece:
+    """Minutes of one module that one lesson gives."""
+
+    at: Any
+    module_id: int
+    offset: int
+    minutes: int
+    lost: bool
+
+
+def goes_on_without_the_lost(
+    pieces: Iterable[Piece],
+    modules: Sequence[tuple[int, int]],
+    executed: Mapping[int, int],
+    unplaced: int,
+) -> bool:
+    """The lessons given follow the modules without a jump, and every minute has an owner.
+
+    An edit gives the modules out again. A lost lesson gives nothing, and its minutes are a
+    debt until the next generation, so the timetable alone looks short of them.
+    """
+    rows = sorted(pieces, key=lambda row: (row.at, row.offset))
+    lost = sum(row.minutes for row in rows if row.lost)
+    flow = [
+        (module_id, minute)
+        for module_id, required in modules
+        for minute in range(executed.get(module_id, 0), required)
+    ]
+    given = [
+        (row.module_id, minute)
+        for row in rows
+        if not row.lost
+        for minute in range(row.offset, row.offset + row.minutes)
+    ]
+    whole = len(given) + lost + unplaced == len(flow)
+    return lost > 0 and whole and given == flow[: len(given)]
+
+
 def not_from_the_absence(
     complaints: Iterable[Complaint], teacher_id: int, monday: date
 ) -> list[Complaint]:
@@ -466,6 +505,62 @@ async def _engine_view(loaded: Any, version_id: int) -> list[Complaint]:
     ]
 
 
+async def _follow_the_modules(loaded: Any, version_id: int, units: Set[int]) -> set[int]:
+    """The units whose modules go on without the lessons that the absences took."""
+    from sqlalchemy import and_, func, select
+
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.models import (
+        SchedulerLessonLogV1,
+        SchedulerLessonSliceV1,
+        SchedulerLessonV1,
+        SchedulerVersionUnplacedV1,
+    )
+
+    org, lesson, log = loaded.org_id, SchedulerLessonV1, SchedulerLessonLogV1
+    piece, left = SchedulerLessonSliceV1, SchedulerVersionUnplacedV1
+    good = set()
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, org)
+        _version, bundle = await _bundle_of(db, loaded, version_id)
+        for unit in units:
+            # The classes of a joint unit share its modules: one of them tells the story.
+            payer = min(bundle.unit_accounting[unit])
+            rows = await db.execute(
+                select(
+                    lesson.starts_at,
+                    piece.module_id,
+                    piece.offset_minutes,
+                    piece.minutes,
+                    func.coalesce(log.status == "OCCURRENCE", False),
+                )
+                .join(piece, and_(piece.lesson_id == lesson.id, piece.organization_id == org))
+                .outerjoin(log, and_(log.lesson_id == lesson.id, log.organization_id == org))
+                .where(
+                    lesson.organization_id == org,
+                    lesson.version_id == version_id,
+                    lesson.assignment_id == payer,
+                )
+            )
+            unplaced = await db.scalar(
+                select(func.coalesce(func.sum(left.unplaced_minutes), 0)).where(
+                    left.organization_id == org,
+                    left.version_id == version_id,
+                    left.assignment_id == payer,
+                )
+            )
+            modules = sorted(bundle.snapshot.assignment_for(unit).modules, key=lambda m: m.sequence)
+            if goes_on_without_the_lost(
+                [Piece(*row) for row in rows],
+                [(row.module_id, row.required_minutes) for row in modules],
+                bundle.snapshot.executed_for(unit),
+                unplaced,
+            ):
+                good.add(unit)
+        await db.rollback()
+    return good
+
+
 async def _absence(
     office: _Office, teacher_id: int, monday: date, kind: str = "absence"
 ) -> dict[str, Any]:
@@ -815,6 +910,14 @@ async def day_to_day(
     report["refusals"] = dict(state.refusals)
     report["hours_in_use"] = await _require_no_clash("After the edits", loaded, version_id, state)
     new = added(before, after)
+    again = {unit for code, unit, _resource in new if code == "MODULE_MISMATCH"}
+    explained = await _follow_the_modules(loaded, version_id, again)
+    report["modules_given_out_again"] = len(explained)
+    new = {
+        about: count
+        for about, count in new.items()
+        if about[0] != "MODULE_MISMATCH" or about[1] not in explained
+    }
     core._require(not new, f"The edits by hand broke the timetable: {new}")
     return report
 
