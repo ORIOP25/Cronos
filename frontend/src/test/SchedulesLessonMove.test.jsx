@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useLocation } from 'react-router-dom'
 import Schedules from '../pages/Schedules'
 import { renderWithRouter } from './testUtils'
 
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   move: vi.fn(),
   remove: vi.fn(),
   weekGrids: vi.fn(),
+  weekRequest: vi.fn(),
 }))
 
 vi.mock('../features/scheduling/data', () => ({
@@ -23,7 +25,10 @@ vi.mock('../features/scheduling/data', () => ({
   useDeadlineAuthorizations: () => ({ data: { items: [] }, isError: false }),
   useGrantDeadlineAuthorizations: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useRevokeDeadlineAuthorization: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useWeekSchedule: () => ({ data: [], isFetching: false, isError: false, refetch: vi.fn() }),
+  useWeekSchedule: (...args) => {
+    mocks.weekRequest(...args)
+    return { data: [], isFetching: false, isError: false, refetch: vi.fn() }
+  },
   useLessonPlaces: () => ({ data: mocks.places, isLoading: false, isError: false, error: null, refetch: vi.fn() }),
   useMoveLesson: () => ({ mutateAsync: mocks.move, isPending: false }),
   useCreateLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -42,6 +47,7 @@ vi.mock('../features/catalog/data', () => ({
   useBuildings: () => ({ data: [] }),
   useClasses: () => ({ data: [{ id: 5, name: 'Turma A' }] }),
   useClassDetails: () => ({ data: null, isLoading: false, isError: false }),
+  useRooms: () => ({ data: [{ id: 9, name: 'Sala 9' }] }),
   useTimeslots: () => ({ data: [] }),
   useWeekGridVersions: mocks.weekGrids,
 }))
@@ -51,7 +57,14 @@ vi.mock('../features/schoolConfig/data', () => ({
 }))
 
 vi.mock('../features/members/data', () => ({
-  useCurrentMember: () => ({ data: { teacher_id: null } }),
+  useCurrentMember: () => ({
+    data: {
+      teacher_id: null,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['admin'],
+    },
+  }),
   useTeachers: () => ({ data: [] }),
 }))
 
@@ -76,6 +89,16 @@ vi.mock('../components/schedules/KPISidebar', () => ({ default: () => null }))
 vi.mock('../components/schedules/GenerationStatusPanel', () => ({ default: () => null }))
 
 const referenceDate = new Date('2026-09-14T09:00:00Z').getTime()
+
+function LocationProbe() {
+  const location = useLocation()
+  return <output data-testid="location-probe">{location.pathname}{location.search}</output>
+}
+
+function searchParams() {
+  const text = screen.getByTestId('location-probe').textContent
+  return new URLSearchParams(text.split('?')[1] ?? '')
+}
 
 const status = {
   configured: true,
@@ -146,6 +169,7 @@ describe('Schedules move screen', () => {
     mocks.remove.mockReset()
     mocks.weekGrids.mockReset()
     mocks.weekGrids.mockReturnValue({ data: { days: [], transition_date: null } })
+    mocks.weekRequest.mockReset()
   })
 
   it('goes from the modal to the move screen and back with Cancelar', async () => {
@@ -231,6 +255,45 @@ describe('Schedules move screen', () => {
       shown_room_id: 3,
     }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('moves and removes a lesson in the room view and returns to the same room and week', async () => {
+    mocks.slot = {
+      ...slot,
+      class_info: { id: 5, name: 'Turma A' },
+      class_infos: [{ id: 99, name: 'Outra Turma' }],
+    }
+    renderWithRouter(
+      <><Schedules referenceDate={referenceDate} /><LocationProbe /></>,
+      { initialEntries: ['/schedules?roomId=9&weekStart=2026-09-14'] },
+    )
+
+    expect(screen.getByLabelText('Sala')).toHaveValue('9')
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir aula' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Mover aula' }))
+
+    expect(await screen.findByRole('heading', { name: 'Mover aula' })).toBeInTheDocument()
+    expect(mocks.weekRequest).toHaveBeenCalledWith(5, null, '2026-09-14')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Mover aula' })).not.toBeInTheDocument())
+    expect(screen.getByLabelText('Sala')).toHaveValue('9')
+    await waitFor(() => {
+      expect(searchParams().get('viewMode')).toBe('room')
+      expect(searchParams().get('roomId')).toBe('9')
+      expect(searchParams().get('weekStart')).toBe('2026-09-14')
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir aula' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    const confirm = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remover aula' }))
+
+    await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith({
+      lesson_id: 11,
+      shown_starts_at: slot.starts_at,
+      shown_room_id: 3,
+    }))
   })
 
   it('closes the lesson that changed before removing', async () => {

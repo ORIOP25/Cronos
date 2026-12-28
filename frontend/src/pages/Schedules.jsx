@@ -143,6 +143,13 @@ function clearSessionValue(storageKey) {
   }
 }
 
+function roomOptionLabel(room, buildings, multiBuilding) {
+  if (!multiBuilding) return room.name
+  const buildingName = room.building?.name
+    ?? buildings.find((building) => building.id === room.building_id)?.name
+  return buildingName ? `${room.name}, ${buildingName}` : room.name
+}
+
 function PrevalidationIssueList({ issues }) {
   return (
     <ul className="mb-0 mt-1 ps-3">
@@ -308,6 +315,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const isAdmin = hasMemberCapability(currentMember, 'admin')
   const { data: timeslots = [] } = useTimeslots()
   const { data: buildings = [] } = useBuildings()
+  const multiBuilding = buildings.length >= 2
 
   // Apply URL query params for cross-navigation
   useEffect(() => {
@@ -595,7 +603,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     if (!slot) return
     const targetClassId = viewMode === 'class'
       ? classId
-      : (slot.class_infos?.[0]?.id ?? slot.class_info?.id ?? null)
+      : (slot.class_info?.id ?? slot.class_infos?.[0]?.id ?? null)
     setAdminLessonLogSlot(null)
     setMovingLesson({
       lessonId: slot.scheduler_lesson_id,
@@ -1005,7 +1013,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
                 >
                   <option value="">Selecionar sala</option>
                   {[...rooms].sort((a, b) => a.name.localeCompare(b.name)).map(r => (
-                    <option key={r.id} value={r.id}>{r.name}</option>
+                    <option key={r.id} value={r.id}>{roomOptionLabel(r, buildings, multiBuilding)}</option>
                   ))}
                 </CFormSelect>
               </CCol>
