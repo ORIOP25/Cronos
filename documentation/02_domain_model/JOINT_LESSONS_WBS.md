@@ -800,7 +800,7 @@ Spec: [Substitutos](JOINT_LESSONS_TECH_SPEC.md#substitutos).
 
 ### 6 PR 5 — Ecrãs
 
-Ramo novo a partir de `main` depois de 5.9. Carregue também `cronos-frontend-designer`.
+Ramo novo a partir de `main` depois de 5.9. Carregue também `cronos-frontend`.
 Spec: [Interface](JOINT_LESSONS_TECH_SPEC.md#interface).
 
 #### 6.1 Hooks — P

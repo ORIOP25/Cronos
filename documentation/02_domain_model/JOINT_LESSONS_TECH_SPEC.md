@@ -31,7 +31,7 @@ Leia estes documentos antes da implementação:
 - [Security and Tenant Isolation](../08_security_quality/SECURITY_AND_TENANT_ISOLATION.md).
 - [Command Reference](../00_getting_started/COMMAND_REFERENCE.md).
 
-Carregue os skills `cronos-base`, `ponytail` (`full`), `cronos-domain`, `cronos-backend`, `cronos-scheduler`, `cronos-operations` e `cronos-frontend`.
+Siga `AGENTS.md` e carregue `cronos-domain`, `cronos-backend`, `cronos-scheduler`, `cronos-operations` e `cronos-frontend`.
 Aplique as quatro práticas obrigatórias do `AGENTS.md`: clean code, Clean Architecture, TDD e Ponytail.
 
 ## What the System Does

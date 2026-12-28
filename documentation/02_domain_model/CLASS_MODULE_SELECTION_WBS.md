@@ -343,7 +343,7 @@ Ramo: `feat/class-module-selection`. Este PR não muda o que o utilizador vê.
 
 ### 3 PR 2 — Ecrãs
 
-Ramo novo a partir de `main` depois de 2.10. Carregue também `cronos-frontend-designer`.
+Ramo novo a partir de `main` depois de 2.10. Carregue também `cronos-frontend`.
 
 #### 3.1 Hook useUpdateClassSubject — P
 

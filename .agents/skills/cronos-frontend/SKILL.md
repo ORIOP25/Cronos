@@ -40,9 +40,9 @@ Drop the tutorial props (`allowedActions`, `readOnly`, `data-tutorial-target`) u
 
 ## Minimal proof
 
-- `node scripts/test.mjs fast --scope frontend -- <test file>` during TDD.
+- `node scripts/test.mjs fast --compact --scope frontend -- <test file>` during TDD.
 - `npm run verify:checks` in `frontend/` before the pull request.
-- `node scripts/test.mjs e2e --project <name> -- -g <test title>` for a changed journey.
+- `node scripts/test.mjs e2e --project <name> --compact -- -g <test title>` for a changed journey.
 - For marketing pages, also `npm run build` and `npm run test:marketing-assets`: they are pre-rendered.
 
 ## Boundaries

@@ -60,6 +60,9 @@ Skills live in `.agents/skills/`, with adapters in `.claude/skills/`. [.agents/R
 ## Where to find things
 
 - Files to change for each feature: [Repository Map](documentation/00_getting_started/REPOSITORY_MAP.md#feature-change-paths). Read it before you search the code.
+- Start with `node scripts/agent-context.mjs <subject>` for a feature, and `node scripts/agent-context.mjs tests <file>...` for the proof of changed files.
+- Search tracked files first (`git ls-files`, `git grep`); `.ignore` keeps generated noise out of the other tools.
+- Pass `--compact` to every `node scripts/test.mjs` test command.
 - Every command: [Command Reference](documentation/00_getting_started/COMMAND_REFERENCE.md).
 - Measurements and discoveries about this process: [PROCESS_LOG.md](.agents/PROCESS_LOG.md).
 

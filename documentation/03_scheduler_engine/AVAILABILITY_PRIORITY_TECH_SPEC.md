@@ -18,7 +18,7 @@ Agentes que implementam e o responsável de produto.
 
 Nenhum pull request tem de entrar antes.
 Leia o [AGENTS.md](../../AGENTS.md), o [Scheduler Engine](README.md), o [Scheduler V1 Tech Spec](SCHEDULER_V1_TECH_SPEC_V2.md) e a [Command Reference](../00_getting_started/COMMAND_REFERENCE.md).
-Carregue `cronos-base`, `ponytail` (`full`), `cronos-backend`, `cronos-scheduler` e `cronos-frontend`.
+Siga `AGENTS.md` e carregue `cronos-backend`, `cronos-scheduler` e `cronos-frontend`.
 
 ## What the System Does
 
