@@ -17,7 +17,7 @@ Agentes que implementam e o responsável de produto.
 
 Nenhum PR tem de entrar antes.
 Leia o [AGENTS.md](../../AGENTS.md), o [Testing and CI](TESTING_AND_CI.md) e a [Command Reference](../00_getting_started/COMMAND_REFERENCE.md).
-Carregue `cronos-base`, `ponytail` (`full`) e `cronos-infra`.
+Siga `AGENTS.md` e carregue `cronos-infra`.
 
 ## What the System Does
 
@@ -119,8 +119,8 @@ O responsável de produto confia nos fluxos reais de browser e na escola realist
 | `.github/dependabot.yml` | Intervalo mensal e grupos | S1 |
 | `documentation/08_security_quality/TESTING_AND_CI.md` | CI gates, execução noturna, orçamentos, escada de confiança | S1, S5, S6 |
 | `documentation/00_getting_started/COMMAND_REFERENCE.md` | Comandos novos e verificação por tipo de alteração | S1, S7 |
-| `.agents/skills/cronos-base/SKILL.md` | Regras: um PR por grupo, escada de confiança, nunca subir orçamentos | S1 |
-| `.agents/skills/cronos-plan-execution/SKILL.md` | Secção "Test budget" e regra de rascunho até à prova local | S1, S5 |
+| `AGENTS.md` | Regras: um PR por grupo, escada de confiança, nunca subir orçamentos | S1 |
+| `.agents/skills/cronos-implement/SKILL.md` | Secção "Test budget" e regra de rascunho até à prova local | S1, S5 |
 | `.agents/skills/cronos-infra/SKILL.md` | Execução noturna, fallback, relatório de minutos | S1, S5 |
 
 ### Áreas iniciais

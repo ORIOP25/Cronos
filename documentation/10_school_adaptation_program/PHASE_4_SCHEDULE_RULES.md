@@ -14,7 +14,7 @@ O orquestrador da fase 4. É a fase com mais regras e a que o professor da escol
 - Fase 3 fechada. Confirmar C05, C06 e C07.
 - Perguntas A02 e A03 do [programa](README.md#perguntas-em-aberto): decididas pelo responsável a 22 de dezembro de 2026 (F4-D38 e F4-D44).
 - Ler antes: [tech spec do motor](../03_scheduler_engine/SCHEDULER_V1_TECH_SPEC_V2.md), [Schedule Priorities](../03_scheduler_engine/SCHEDULE_PRIORITIES_TECH_SPEC.md), [Class Home Room](../02_domain_model/CLASS_HOME_ROOM_TECH_SPEC.md).
-- Skills: `cronos-scheduler`, `cronos-backend`, `cronos-domain`, `cronos-frontend`, `cronos-frontend-designer`.
+- Skills: `cronos-scheduler`, `cronos-backend`, `cronos-domain`, `cronos-frontend`.
 
 ### Leitura do handover
 

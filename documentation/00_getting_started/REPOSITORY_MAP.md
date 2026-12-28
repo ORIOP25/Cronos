@@ -12,6 +12,11 @@ This document targets all developers working on the Cronos codebase.
 
 Read the [Project Overview](PROJECT_OVERVIEW.md).
 
+## Agent navigation
+
+Start with `node scripts/agent-context.mjs <subject>` to find the files, rules, guides, and tests of a feature, and `node scripts/agent-context.mjs tests <path>...` for the proofs of changed files.
+`node scripts/agent-context.mjs build` writes the ignored snapshot `agent-index.json` at the root.
+
 ## What the System Does
 
 Cronos organizes source into backend, frontend, documentation, workflow, and agent-skill areas.
@@ -85,6 +90,7 @@ MeuProjeto/
 ├── scripts/                      # Root test and quality runners
 │   ├── test.mjs                  # Unified local and CI test runner
 │   ├── test-plan.mjs             # Selects the CI jobs and browser specs a change needs
+│   ├── agent-context.mjs         # Context cards and test proofs for agents
 │   ├── ci-budget.mjs             # Time budget of each pull request job
 │   ├── ci-minutes.mjs            # Billed GitHub Actions minutes report
 │   ├── deliver-pr.mjs            # One branch from push to a verified production deploy
@@ -128,6 +134,19 @@ Frontend paths are under `frontend/src/`. Backend paths are under `backend/app/`
 | Guide | [Members and Access](../02_domain_model/MEMBERS_AND_ACCESS.md) |
 
 Invariants: Clerk role and invitation changes go through the saga ledger; the membership webhook locks the membership row before the account; the server enforces capabilities.
+
+### Auth, session, legal and webhooks
+
+| Layer | Location |
+| :--- | :--- |
+| Pages | `pages/SignInPage.jsx` (`/login/*`), `SignUpPage.jsx` (`/register/*`), `ForgotPasswordPage.jsx` (`/recuperar-palavra-passe`); legal documents in `features/legal/` (`LegalDocumentLayout.jsx`, `content.jsx`, `data.js`) |
+| Endpoints | `api/v1/endpoints/session.py` (`POST /session/bootstrap`), `legal.py` (`/legal/status`, `/legal/acceptance`), `webhooks.py` (`POST /webhooks/clerk`) |
+| Services | `services/session_bootstrap_service.py`, `legal_acceptance_service.py`, `member_webhook_service.py` |
+| Persistence | `organization_legal_acceptance`, `clerk_webhook_event`; Clerk membership saga in `member_access_operation` |
+| Tests | `unit/test_session_bootstrap_service.py`, `test_member_webhook_lock_order.py`; `integration/committed/test_legal_acceptance.py`, `test_webhooks.py`; `frontend/src/test/SignUpPage.test.jsx`, `LegalDocumentLayout.test.jsx`, `authDesign.test.js`; `frontend/e2e/auth/session.spec.js`, `auth/password-recovery.spec.js`, `auth/login-layout.spec.js` |
+| Guides | [Runtime Flows](../01_system_architecture/RUNTIME_FLOWS.md), [API Reference](../05_backend_api/API_REFERENCE.md) |
+
+Invariants: the Clerk webhook rejects missing Svix headers (`400`), invalid signatures (`401`), and an unconfigured secret (`503`); legal acceptance writes require the legal administrator actor; the session bootstrap resolves the organization and membership claims before returning the session state.
 
 ### Foundation and school configuration
 
@@ -183,6 +202,34 @@ Invariants: `PUT` replaces the whole set for the resolved grid; a missing row is
 | Tests | `integration/committed/test_roles_meetings_api.py`, `unit/test_scheduler_roles_v1.py`; `frontend/src/test/TeacherRoles.test.jsx`, `MeetingForm.test.jsx` |
 | Guide | [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md) |
 
+### School rules and student groups
+
+| Layer | Location |
+| :--- | :--- |
+| Page | `pages/SchoolRules.jsx` (`/school-rules`), with rules and groups tabs |
+| Hooks and model | `features/schoolRules/data.js`, `RuleForm.jsx`, `RuleRow.jsx`, `ruleModel.js`, `errors.js`, `LimitFields.jsx`, `WeekValues.jsx`; `features/studentGroups/data.js`, `groupModel.js`, `StudentGroupForm.jsx`, `StudentGroups.jsx` |
+| Endpoints | `api/v1/endpoints/school_rules.py` (`/school-rules`), `student_groups.py` (`/student-groups`) |
+| Services | `services/school_rule_service.py`, `student_group_service.py`; pure policy `services/student_group_policy.py`; pure rules `scheduler/domain/school_rules.py` |
+| Persistence | `school_rule`, `school_rule_target`, `student_group`, `student_group_class` |
+| Tests | `unit/test_school_rules.py`, `test_school_rule_sentences.py`, `test_scheduler_school_rules_v1.py`; `integration/committed/test_school_rules_api.py`, `test_school_rules_schema.py`, `test_school_rules_snapshot.py`, `test_student_groups.py`, `test_student_groups_schema.py`; `frontend/src/test/SchoolRules.test.jsx`, `RuleForm.test.jsx`, `StudentGroups.test.jsx`, `StudentGroupForm.test.jsx` |
+| Guide | [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md) |
+
+Invariants: a rule says who, what, and when; `in_force_on` answers whether it applies on a day and `validate_rule` whether it is well formed. Student-group policy stays pure in `student_group_policy.py`.
+
+### Buildings and room types
+
+| Layer | Location |
+| :--- | :--- |
+| Page | `pages/SchoolConfig.jsx` (`/config`); sections in `features/schoolConfig/SchoolConfigSections.jsx`; room-type modal in `components/RoomTypesModal.jsx` |
+| Hooks | Building and room-type hooks in `features/schoolConfig/data.js` |
+| Endpoints | `api/v1/endpoints/buildings.py` (`/buildings`, `/classes/{class_id}/building-days`), `room_types.py` (`/room-types`) |
+| Services | `services/building_service.py`, `room_type_service.py` |
+| Persistence | `school_building`, `class_building_day`, `room_type` |
+| Tests | `unit/test_scheduler_buildings_construction_v1.py`, `test_scheduler_buildings_day_gaps_v1.py`, `test_scheduler_buildings_day_grid_v1.py`, `test_scheduler_buildings_scale_v1.py`, `test_scheduler_buildings_validation_v1.py`; `integration/committed/test_school_buildings.py`, `test_buildings_readers.py`, `test_grid_per_building.py`, `test_room_types.py`, `test_room_type_merge.py`, `test_room_type_migration.py`, `test_protected_room_type_change_job.py`, `test_scheduler_buildings_approval.py`, `test_scheduler_buildings_snapshot.py`; `frontend/src/test/SchoolConfigBuildings.test.jsx`, `SchoolConfigRoomTypes.test.jsx`; `frontend/e2e/config/buildings.spec.js` |
+| Guide | [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md) |
+
+Invariants: each room and subject references a room type owned by the same school; each school has exactly one active Normal type; room-type names are unique per school ignoring case and accents; a room type in use cannot be removed.
+
 ### Schedule generation and approval
 
 | Layer | Location |
@@ -236,13 +283,27 @@ Invariants: only `GAP` or `SUBSTITUTED` creates debt; execution only after the l
 
 Invariants: `OPEN` -> `SUBMITTED` -> `APPROVED`, admins reopen; history is append-only; settlement is oldest-origin-first.
 
+### Progression
+
+| Layer | Location |
+| :--- | :--- |
+| Page | `pages/Progression.jsx` (`/progression`); deadline authorization list in `components/schedules/DraftPanel.jsx` |
+| Hooks | `features/progression/data.js` (`useProgression`); `useDeadlineAuthorizations`, `useGrantDeadlineAuthorizations`, `useRevokeDeadlineAuthorization` in `features/scheduling/data.js` |
+| Endpoints | `api/v1/endpoints/progression.py` (`GET /progression`, admin); `scheduler.py` (`/scheduler/deadline-authorizations`) |
+| Services | `services/progression_service.py`; pure rules `scheduler/domain/progression.py` |
+| Persistence | `scheduler_version_unplaced_v1`, `scheduler_class_deadline_authorization`, v1 execution and lesson logs |
+| Tests | `integration/committed/test_progression_api.py`, `unit/test_progression.py`, `unit/test_scheduler_progress_domain.py`; `frontend/src/test/Progression.test.jsx`; `frontend/e2e/progression/progression.spec.js` |
+| Guide | [Lesson Approval and Progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md) |
+
+Invariants: `GET /progression` is read-only and admin-only, reads only the active school year of the caller's organization, and labels each class `ON_TRACK`, `NEEDS_EXTENSION`, or `DOES_NOT_FIT`.
+
 ### Operational dashboard
 
 | Layer | Location |
 | :--- | :--- |
 | Page | `pages/Dashboard.jsx` (`/dashboard`); cards in `components/dashboard/`; pure helpers in `features/dashboard/insights.js` |
 | Hooks | `useDashboard`, `useDashboardInsights` in `features/operations/data.js` |
-| Endpoints | `api/v1/endpoints/dashboard.py` (`/dashboard`, `/dashboard/insights`) |
+| Endpoints | `api/v1/endpoints/dashboard.py` (`/dashboard`, `/dashboard/insights`); `analytics.py` (`/analytics/availability-heatmap`) |
 | Services | `services/dashboard_service.py`; pure rules `scheduler/domain/dashboard_insights.py` |
 | Tests | `unit/test_dashboard_insights_rule.py`; `integration/committed/test_dashboard_lessons.py`, `test_query_budgets.py`; `frontend/src/test/Dashboard.test.jsx`, `dashboardInsights.test.js` |
 | Guide | [Operational Dashboard](../04_operational_features/OPERATIONAL_DASHBOARD.md) |
@@ -289,6 +350,19 @@ Invariants: the link is separate from the public class timetable and off by defa
 | Guides | [Professional Education](../02_domain_model/PROFESSIONAL_EDUCATION.md), [Resource Removal](../05_backend_api/RESOURCE_REMOVAL.md) |
 
 Invariants: removal returns `409 resource_in_use`, archives with history, or deletes; every write records a scheduler change; module order is contiguous from 0; a class-subject link selects its modules per grade level.
+
+### Joint lessons
+
+| Layer | Location |
+| :--- | :--- |
+| UI | `pages/ClassSubjects.jsx` (joint group modal and subject row); hooks in `features/catalog/data.js` |
+| Endpoint | `api/v1/endpoints/joint_lesson_groups.py` (`/joint-lesson-groups`) |
+| Services | `services/joint_lesson_service.py`; pure policy `services/joint_lesson_policy.py` |
+| Persistence | `joint_lesson_group`, `scheduler_group_lesson_v1` |
+| Tests | `unit/test_joint_lesson_policy.py`, `test_joint_lesson_diagnostics.py`, `test_joint_lesson_lab.py`; `integration/committed/test_joint_lesson_groups.py`, `test_joint_lesson_engine.py`, `test_joint_lesson_compatibility.py`, `test_joint_lesson_diagnostic_job.py`, `test_joint_lesson_internship.py`, `test_joint_lesson_module_values.py`, `test_joint_lesson_occurrences.py`, `test_joint_lesson_operations.py`, `test_joint_lesson_recovery.py`, `test_joint_lesson_recovery_operations.py`; `frontend/src/test/ClassSubjects.test.jsx`; `frontend/e2e/readiness/joint-lessons.spec.js` |
+| Guide | [Joint Lessons Tech Spec](../02_domain_model/JOINT_LESSONS_TECH_SPEC.md) |
+
+Invariants: a joint group has two or more classes and a set of shared modules; a class is in at most one joint group per subject; joint lessons always include every class of the group.
 
 ### CSV bulk import
 

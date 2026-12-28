@@ -17,7 +17,7 @@ Agentes que implementam e o responsável de produto.
 
 Nenhum PR tem de entrar antes.
 Leia o [AGENTS.md](../../AGENTS.md), a [School Configuration](SCHOOL_CONFIGURATION.md), as [Occurrences and Substitutions](../04_operational_features/OCCURRENCES_AND_SUBSTITUTIONS.md), a [Security and Tenant Isolation](../08_security_quality/SECURITY_AND_TENANT_ISOLATION.md) e a [Command Reference](../00_getting_started/COMMAND_REFERENCE.md).
-Carregue `cronos-base`, `ponytail` (`full`), `cronos-backend`, `cronos-operations`, `cronos-frontend` e `cronos-frontend-designer`.
+Siga `AGENTS.md` e carregue `cronos-backend`, `cronos-operations` e `cronos-frontend`.
 
 ## What the System Does
 

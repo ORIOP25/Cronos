@@ -57,6 +57,9 @@ One reference prevents agents from following stale procedures.
 | Timing baseline | `node scripts/test.mjs benchmark --profile fast` | `setup` | Repeats a profile | Median durations only. |
 | Clean warm stacks | `node scripts/test.mjs clean` | Docker | Removes idle or orphan `cronos-test-warm-*` and `cronos-e2e-warm-*` containers and networks. Keeps the local `cronos` stack and its volumes intact. | No orphan warm containers or networks remain. |
 | Preview the CI plan | `node scripts/test-plan.mjs --base origin/main` | None | None | The CI jobs and browser specs that the changes since the branch point select (committed, uncommitted and untracked), and why. |
+| Context for a subject | `node scripts/agent-context.mjs <subject>` | None | Reads the code; builds its index in memory | The files, rules, guides, and tests of a subject. |
+| Proofs for changed files | `node scripts/agent-context.mjs tests <path>...` | None | Reads the code; builds its index in memory | The tests and proof commands for the given files. |
+| Write the context snapshot | `node scripts/agent-context.mjs build` | None | Writes the ignored `agent-index.json` at the repository root | A current context snapshot of the repository. |
 | Deliver a pull request | `node scripts/deliver-pr.mjs --worktree <path> --branch <name> --title <title> --body-file <path>` | `gh` signed in; a clean branch that contains `origin/main` | Pushes, opens or reuses the pull request, squash-merges it, and so deploys to production | CI is green for the merged commit and its `Deploy check` passed. Stops on everything else, and on a change to the protected core (`PROTECTED_CORE` in the script) until `--owner-approval "<the owner's words>"` records the yes in the pull request. After the merge, the main folder follows `main`. |
 | Give a brief to the light agent | `node scripts/delegate-opencode.mjs --worktree <path> --brief <file.md> [--session <id>]` | The `opencode` program, signed in | DeepSeek works and commits in that worktree. `report.md` and `log.txt` go to `.agents/ai-orchestration/runs/` | `OK`, `FAILED`, `TIMEOUT`, or `UNAVAILABLE` after two attempts without any answer. `--session` continues a run for a first, small correction. |
 | Check the rules of the agents | `node --test scripts/agent-rules.test.mjs` | None | None | Word limits, links, paths, and adapters of `AGENTS.md`, the skills, and the guides. |
@@ -64,7 +67,7 @@ One reference prevents agents from following stale procedures.
 | Could the repository be public? | `node scripts/public-check.mjs --env-file <file> --private-words <file outside the repository>` | Docker, `gh` signed in | Copies everything that GitHub keeps, also the commits of old pull requests. Reads files, history, messages, CI logs, artifacts, pull requests and reviews; writes to `.test-artifacts/public-check`. Never changes the visibility | One line per check, in Portuguese, and the place of each finding, never its text. A check that could not run is never `OK`. |
 
 Pass extra arguments only after `--`, and only to `fast`, `integration`, and `e2e`.
-Pass `--compact` to `fast`, `integration`, `e2e`, `setup`, `all`, or `critical` for concise terminal output (pytest `-q --tb=short --no-header` and summary lines only); full raw logs remain under `.test-artifacts/<runId>/`.
+Pass `--compact` to `fast`, `integration`, `e2e`, `setup`, `all`, or `critical` for concise terminal output (pytest `-q --tb=short --no-header` and summary lines only); full raw logs remain under `.test-artifacts/<runId>/`. Agents always pass `--compact` to these test commands.
 A filtered `integration` run (any argument after `--`) skips `backend/tests/contracts/`. The unfiltered run and CI run them.
 `e2e` forwards the arguments to Playwright, for example `-g <test title>` to run one scenario.
 For `fast --scope backend` and `integration`, a path that starts with `tests/` as the first argument replaces the whole suite: pytest loads only that file (with `-n 0` in `fast`, while multi-file or `-k` runs use `-n 4 --dist=worksteal` unless `-n` or `--numprocesses` is passed).
@@ -152,7 +155,7 @@ After a frontend change, run `docker compose up -d --build frontend` so the loca
 
 The main folder stays on `main`, because new conversations read their rules from it. Work happens in worktrees, one writer in each.
 
-1. Reuse `.claude/worktrees/program-runner` when it is free: `git fetch origin main`, then `git switch -c <branch> origin/main`. It has a real `frontend/node_modules`. Create another worktree only for parallel work.
+1. Pick a free worktree from `git worktree list`, never the main folder: `git fetch origin main`, then `git switch -c <branch> origin/main` in it. If none is free, create one with `git worktree add <path> -b <branch> origin/main`; a new worktree needs its own `frontend/node_modules`, which `setup` installs.
 2. Run `git config core.fsmonitor false` in it.
 3. Prepare it once with `node scripts/test.mjs setup --scope <scope>`.
 4. After the delivery, remove a temporary worktree that has no unsaved work (`git worktree remove <path>`), delete the delivered branch, and run `git worktree prune` and `node scripts/test.mjs clean`.

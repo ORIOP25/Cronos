@@ -49,3 +49,7 @@ Thumbs.db
 
 # --- Agent run briefs, reports and logs ---
 .agents/ai-orchestration/
+
+# --- Agent worktrees and generated context index ---
+.claude/worktrees/
+agent-index.json

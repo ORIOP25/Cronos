@@ -7,7 +7,7 @@ As decisões (D), as decisões técnicas (T), os invariantes (I) e os cenários 
 
 ## Intended Reader
 
-Agentes que implementam com o skill `cronos-plan-execution`, e o responsável de produto.
+Agentes que implementam com o skill `cronos-implement`, e o responsável de produto.
 
 ## Prerequisites
 

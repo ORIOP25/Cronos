@@ -26,7 +26,6 @@ const FAILED_LOG_LINES = 40
 export const PROTECTED_CORE = [
   'AGENTS.md', '.github/', 'documentation/00_getting_started/AGENT_PROCESS_SPEC.md',
   '.agents/skills/cronos-specify/', '.agents/skills/cronos-implement/', '.agents/skills/cronos-review/',
-  '.agents/skills/cronos-planning/', '.agents/skills/cronos-plan-execution/',
   'scripts/deliver-pr.mjs', 'scripts/test-plan.mjs', 'scripts/ci-budget.mjs',
   // They hold the limits of the rules and of the screens.
   'scripts/agent-rules.test.mjs', 'scripts/ui-rules.test.mjs',

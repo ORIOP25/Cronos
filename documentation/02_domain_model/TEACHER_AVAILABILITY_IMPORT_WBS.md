@@ -7,7 +7,7 @@ As decisões (D), os riscos (R) e os contratos vivem no spec. Este documento só
 
 ## Intended Reader
 
-Agentes que executam o plano com o skill `cronos-plan-execution`.
+Agentes que executam o plano com o skill `cronos-implement`.
 
 ## Estado
 

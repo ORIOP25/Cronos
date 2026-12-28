@@ -21,8 +21,8 @@ Keep the endpoint thin: authorize with an actor dependency, call one service fun
 
 ## Minimal proof
 
-- Pure logic: `node scripts/test.mjs fast --scope backend -- -k <area>`.
-- Endpoint, service, query, or migration: add `node scripts/test.mjs integration -- -k <area>`.
+- Pure logic: `node scripts/test.mjs fast --compact --scope backend -- -k <area>`.
+- Endpoint, service, query, or migration: add `node scripts/test.mjs integration --compact -- -k <area>`.
 - Migration: also run the drift and audit checks in the [Command Reference](../../../documentation/00_getting_started/COMMAND_REFERENCE.md#backend-checks-outside-the-runner).
 
 ## Boundaries

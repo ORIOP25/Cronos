@@ -6,7 +6,7 @@ Decompõe o [Tech Spec — Prioridades do horário](SCHEDULE_PRIORITIES_TECH_SPE
 
 ## Intended Reader
 
-Agentes que implementam o spec com o skill `cronos-plan-execution`.
+Agentes que implementam o spec com o skill `cronos-implement`.
 
 ## Slices
 

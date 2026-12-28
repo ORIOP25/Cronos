@@ -13,7 +13,7 @@ O orquestrador da fase 3.
 
 - Fase 2 fechada. Confirmar C05: o motor aceita horas por colocar.
 - Ler antes: [School Configuration](../02_domain_model/SCHOOL_CONFIGURATION.md), [Teacher Availability Import](../02_domain_model/TEACHER_AVAILABILITY_IMPORT_TECH_SPEC.md), [Class Availability](../02_domain_model/CLASS_AVAILABILITY_TECH_SPEC.md), [Teacher Presence](../02_domain_model/TEACHER_PRESENCE_TECH_SPEC.md), [Class Home Room](../02_domain_model/CLASS_HOME_ROOM_TECH_SPEC.md).
-- Skills: `cronos-scheduler`, `cronos-backend`, `cronos-domain`, `cronos-frontend`, `cronos-frontend-designer`.
+- Skills: `cronos-scheduler`, `cronos-backend`, `cronos-domain`, `cronos-frontend`.
 
 ### Leitura do handover
 
