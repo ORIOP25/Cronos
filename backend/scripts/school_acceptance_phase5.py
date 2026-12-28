@@ -25,6 +25,8 @@ EMPTY_HOURS = 40
 # F5-R22 and the WBS: seconds that the direction accepts to wait.
 LIMITS = {"absence": 8.0, "places": 2.0, "edit": 3.0}
 EDITS = "/lesson-edits"
+INTERNSHIPS = 2
+OUTSIDE = "OUT_OF_CALENDAR"
 
 
 @dataclass
@@ -67,7 +69,7 @@ def over_limit(seconds: Mapping[str, Sequence[float]]) -> dict[str, float]:
     return {
         name: round(max(values), 2)
         for name, values in seconds.items()
-        if values and max(values) > LIMITS[name]
+        if values and max(values) > LIMITS.get(name, float("inf"))
     }
 
 
@@ -125,10 +127,8 @@ async def _unplaced_by_unit(loaded: Any, version_id: int) -> dict[int, int]:
         return {int(unit): int(minutes) for unit, minutes in rows}
 
 
-async def _engine_view(
-    loaded: Any, version_id: int
-) -> tuple[dict[str, int], Mapping[int, frozenset[date]]]:
-    """What a generation says of the whole published timetable, and the blocked days."""
+async def _engine_view(loaded: Any, version_id: int) -> dict[str, int]:
+    """What a generation says of the whole published timetable."""
     from zoneinfo import ZoneInfo
 
     from app.db.tenant import set_async_tenant_context
@@ -169,8 +169,7 @@ async def _engine_view(
             bundle.snapshot, CandidateSchedule(tuple(lessons.lessons), unplaced=unplaced)
         )
         await db.rollback()
-    violations = dict(Counter(row.code.value for row in report.violations))
-    return violations, bundle.snapshot.class_blocked_dates
+    return dict(Counter(row.code.value for row in report.violations))
 
 
 async def _absence(office: _Office, teacher_id: int, monday: date) -> dict[str, Any]:
@@ -331,50 +330,113 @@ async def _create_lessons(
     return {"in_empty_hours": filled, "exchanged": exchanged, "empty_hours_tried": len(empty)}
 
 
+def free_school_days(lessons: Sequence[Mapping[str, Any]], monday: date) -> list[tuple[int, date]]:
+    """School days after a week, empty for a class that has lessons in that week."""
+    after = monday + timedelta(days=7)
+    days = sorted({row["school_date"] for row in lessons if row["school_date"] >= after})
+    busy = {(row["class_id"], row["school_date"]) for row in lessons}
+    classes = sorted({row["class_id"] for row in lessons if monday <= row["school_date"] < after})
+    return [(class_id, day) for class_id in classes for day in days if (class_id, day) not in busy]
+
+
 async def _internship_refused(
+    loaded: Any,
     office: _Office,
-    blocked: Mapping[int, Iterable[date]],
-    lessons: Sequence[Mapping[str, Any]],
+    everyone: Sequence[Mapping[str, Any]],
+    week: Sequence[Mapping[str, Any]],
+    monday: date,
 ) -> dict[str, int]:
-    """Rehearsal 2 of HO-03: nothing can go to a day of internship."""
-    checked = 0
-    for row in lessons:
-        days = [day for day in blocked.get(row["class_id"], ()) if day > row["school_date"]]
-        if not days:
-            continue
-        day = min(days)
-        answer = await office.places(row["lesson_id"], day - timedelta(days=day.weekday()))
-        p4run._need(answer, 200, "places of an internship week")
-        lesson = answer.json()["lesson"]
-        there = [place for place in answer.json()["places"] if place["date"] == day.isoformat()]
-        core._require(not possible(there), "A lesson could move to a day of internship.")
-        target = {
-            "date": day.isoformat(),
-            "start_time": lesson["start_time"],
-            "end_time": lesson["end_time"],
-            "room_id": lesson["room_id"],
-        }
-        moved = await office.call(
-            "edit", "POST", f"{EDITS}/move", json={**_shown(lesson), **target}
-        )
-        core._require(moved.status_code == 409, "A move to a day of internship was accepted.")
-        offers = await office.call(
-            "places",
-            "GET",
-            f"{EDITS}/offers",
-            params={
-                "class_id": row["class_id"],
-                **{key: target[key] for key in ("date", "start_time", "end_time")},
-            },
-        )
-        core._require(
-            offers.status_code == 409 or not possible(offers.json()),
-            "A lesson could be created in a day of internship.",
-        )
-        checked += 1
-        if checked == 3:
+    """Rehearsal 2 of HO-03: nothing can go to a day of internship.
+
+    The files of the school have no internship, so the direction marks one, on a day
+    that is empty for the class. No lesson is lost, and the internship leaves at the end.
+    """
+    checked: set[int] = set()
+    for class_id, day in free_school_days(everyone, monday):
+        if len(checked) == INTERNSHIPS:
             break
-    return {"classes_with_internship": len(blocked), "refused": checked}
+        if class_id in checked:
+            continue
+        for row in (row for row in week if row["class_id"] == class_id):
+            before = await _reasons_on(office, row, day)
+            if before is not None:
+                break
+        else:
+            continue
+        core._require(
+            all(OUTSIDE not in reasons for reasons in before),
+            "The day was closed before the internship.",
+        )
+        name = "Estágio do ensaio"
+        body = {"name": name, "start_date": day.isoformat(), "end_date": day.isoformat()}
+        body |= {"event_type": "internship_flow", "class_ids": [class_id]}
+        event = await office.call("setup", "POST", "/school/calendar-events/", json=body)
+        p4run._need(event, 200, "internship")
+        await _in_the_generated_year(loaded, event.json()["id"])
+        after = await _reasons_on(office, row, day)
+        core._require(
+            after is not None and all(OUTSIDE in reasons for reasons in after),
+            "A lesson could move to a day of internship.",
+        )
+        await _create_and_move_refused(office, row, day)
+        gone = await office.call("setup", "DELETE", f"/school/calendar-events/{event.json()['id']}")
+        p4run._need(gone, 200, "internship removed")
+        checked.add(class_id)
+    core._require(len(checked) == INTERNSHIPS, f"Only {len(checked)} internships were tried.")
+    return {"classes_tried": len(checked)}
+
+
+async def _in_the_generated_year(loaded: Any, event_id: int) -> None:
+    """The acceptance starts the generated year in January and leaves the school settings.
+
+    The app keeps the two dates equal, and an event belongs to the year of the settings.
+    """
+    from sqlalchemy import select, update
+
+    from app import models
+    from app.db.tenant import set_async_tenant_context
+
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        start = await db.scalar(
+            select(models.SchedulerSchoolYear.start_date).where(
+                models.SchedulerSchoolYear.organization_id == loaded.org_id,
+                models.SchedulerSchoolYear.is_active,
+            )
+        )
+        await db.execute(
+            update(models.SchoolCalendarEvent)
+            .where(
+                models.SchoolCalendarEvent.organization_id == loaded.org_id,
+                models.SchoolCalendarEvent.id == event_id,
+            )
+            .values(school_year_start_year=start.year)
+        )
+        await db.commit()
+
+
+async def _reasons_on(office: _Office, row: Mapping[str, Any], day: date) -> list[list[str]] | None:
+    """Why the lesson cannot go to each hour of one day; nothing for a locked lesson."""
+    answer = await office.places(row["lesson_id"], day - timedelta(days=day.weekday()))
+    p4run._need(answer, 200, "places of an internship week")
+    if answer.json()["lock"]:
+        return None
+    return [
+        place["reasons"] for place in answer.json()["places"] if place["date"] == day.isoformat()
+    ] or None
+
+
+async def _create_and_move_refused(office: _Office, row: Mapping[str, Any], day: date) -> None:
+    lesson = (await office.places(row["lesson_id"], day - timedelta(days=day.weekday()))).json()[
+        "lesson"
+    ]
+    slot = _slot(day, row["start_time"], row["end_time"])
+    body = {**_shown(lesson), **slot, "room_id": lesson["room_id"]}
+    moved = await office.call("edit", "POST", f"{EDITS}/move", json=body)
+    core._require(moved.status_code == 409, "A move to a day of internship was accepted.")
+    body = {"assignment_id": row["assignment_id"], "room_id": lesson["room_id"], **slot}
+    created = await office.call("edit", "POST", f"{EDITS}/create", json=body)
+    core._require(created.status_code == 409, "A lesson was created in a day of internship.")
 
 
 async def day_to_day(
@@ -386,7 +448,7 @@ async def day_to_day(
     monday = full_week_of(lessons, min(row["school_date"] for row in lessons))
     absence_week = monday + timedelta(days=14)
     unplaced = await _unplaced_by_unit(loaded, version_id)
-    published, _blocked = await _engine_view(loaded, version_id)
+    published = await _engine_view(loaded, version_id)
     core._require(not published, f"The published timetable breaks rules: {published}")
     week = [row for row in lessons if monday <= row["school_date"] < monday + timedelta(days=7)]
     rng.shuffle(week)
@@ -396,7 +458,7 @@ async def day_to_day(
         report: dict[str, Any] = {"absence": await _absence(office, teacher, absence_week)}
         # The lost lessons stay in the published timetable until the next generation, so the
         # engine complains of them. Only what the edits add counts.
-        before, blocked = await _engine_view(loaded, version_id)
+        before = await _engine_view(loaded, version_id)
         report["moves"] = await _move_lessons(office, week, monday, rng)
         week = await _lessons_of(loaded, version_id, monday)
         rng.shuffle(week)
@@ -404,11 +466,11 @@ async def day_to_day(
         week = await _lessons_of(loaded, version_id, monday)
         rng.shuffle(week)
         report["created"] = await _create_lessons(office, week, monday, rng, state)
-        report["internship"] = await _internship_refused(office, blocked, week)
+        report["internship"] = await _internship_refused(loaded, office, lessons, week, monday)
         history = await office.call("places", "GET", EDITS)
         p4run._need(history, 200, "history")
         report["history"] = dict(Counter(row["action"] for row in history.json()))
-    after, _blocked = await _engine_view(loaded, version_id)
+    after = await _engine_view(loaded, version_id)
     report["engine_violations"] = {"before": before, "after": after}
     report["seconds"] = {
         name: {"count": len(values), "max": round(max(values), 2)}

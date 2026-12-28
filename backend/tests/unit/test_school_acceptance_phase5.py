@@ -77,3 +77,14 @@ def test_phase_5_needs_the_choices_of_the_school(tmp_path):
         core.parse_args(base)
     args = core.parse_args([*base, "--phase4-choices", str(tmp_path / "c.json")])
     assert core.PHASE_RUNNERS[args.phase] is core.run_phase_5
+
+
+def test_an_internship_is_tried_on_an_empty_day_of_the_class():
+    wednesday = MONDAY + timedelta(days=9)
+    rows = [
+        {"school_date": MONDAY + timedelta(days=day), "class_id": who}
+        for who, days in {1: (0, 7, 8), 2: (1, 7, 8, 9), 3: (9,)}.items()
+        for day in days
+    ]
+
+    assert p5.free_school_days(rows, MONDAY) == [(1, wednesday)]
