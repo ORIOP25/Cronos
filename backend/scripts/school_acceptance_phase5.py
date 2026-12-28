@@ -13,6 +13,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from statistics import median
 from time import perf_counter
 from typing import Any
 
@@ -22,7 +23,7 @@ from scripts import school_acceptance_phase4_run as p4run
 
 MOVES, CREATIONS, REMOVALS = 10, 3, 3
 EMPTY_HOURS = 40
-# F5-R22 and the WBS: seconds that the direction accepts to wait.
+# Seconds of the slowest answer: F5-R24 for the absence, F5-R22 and the WBS for the edits.
 LIMITS = {"absence": 8.0, "places": 2.0, "edit": 3.0}
 EDITS = "/lesson-edits"
 INTERNSHIPS = 2
@@ -174,6 +175,41 @@ async def _unplaced_by_unit(loaded: Any, version_id: int) -> dict[int, int]:
             .group_by(Unplaced.assignment_id)
         )
         return {int(unit): int(minutes) for unit, minutes in rows}
+
+
+async def _ignored_places(
+    loaded: Any, version_id: int, units: Iterable[int]
+) -> dict[int, list[str]]:
+    """Legal places, after the stability window, of hours that a generation left out.
+
+    A generation adds nothing inside the window, and a subject in a row accepts only the
+    days between its first lesson and the next subject. The judge of the edits by hand says
+    whether another place was left.
+    """
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure import manual_edit
+    from app.scheduler.infrastructure.snapshot import SnapshotScope
+
+    everyone = await _lessons_of(loaded, version_id)
+    year_dates = manual_edit._week(*{row["school_date"] for row in everyone})
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        year, version = await manual_edit._active(db, loaded.org_id)
+        core._require(version.id == version_id, "The generated version is not the published one.")
+        scope = SnapshotScope(year_dates)
+        desk = await manual_edit._load(db, loaded.org_id, year, version, scope, datetime.now(UTC))
+        await db.rollback()
+    window = desk.bundle.snapshot.protected_dates
+    periods = desk.periods_on(year_dates - window)
+    found = {}
+    for unit in units:
+        places = [desk.editor.offer(unit, period, manual_edit._NEW_LESSON) for period in periods]
+        found[unit] = [
+            f"{row.period.school_date} {row.period.start_local}"
+            for row in places
+            if row.verdict.accepted
+        ]
+    return {unit: places for unit, places in found.items() if places}
 
 
 async def _engine_view(loaded: Any, version_id: int) -> list[Complaint]:
@@ -553,7 +589,11 @@ async def day_to_day(
         for name, rows in (("before", before), ("after", after))
     }
     report["seconds"] = {
-        name: {"count": len(values), "max": round(max(values), 2)}
+        name: {
+            "count": len(values),
+            "median": round(median(values), 2),
+            "max": round(max(values), 2),
+        }
         for name, values in state.seconds.items()
     }
     report["records"] = len(records)
@@ -652,7 +692,8 @@ async def run_phase_5(config: Any) -> dict[str, Any]:
         else:
             missing = not_placed_again(state.removed, await _unplaced_by_unit(loaded, version_id))
             checked["removed_hours_missing"] = missing
-            core._require(not missing, f"Removed hours without a place: {missing}")
+            ignored = await _ignored_places(loaded, version_id, missing)
+            core._require(not ignored, f"Removed hours without a place: {missing} {ignored}")
             _require_school_rules("After the second generation", checked)
             on_internship = [
                 row["lesson_id"]
