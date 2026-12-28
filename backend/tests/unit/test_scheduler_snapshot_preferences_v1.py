@@ -5,6 +5,8 @@ same levels and names as the teachers (D01, D02).
 """
 
 from dataclasses import replace
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +23,7 @@ from app.scheduler.infrastructure.snapshot import (
     _apply_operational_demand,
     _CalendarData,
     _preference_unavailability,
+    _unit_adjustments,
 )
 from tests.unit.test_scheduler_class_capacity_v1 import _snapshot, assignment
 from tests.unit.test_scheduler_w04_w05_regressions_v1 import period
@@ -149,3 +152,12 @@ def test_the_hours_of_planned_substitutions_come_out_of_the_plan(planned, expect
     modules = {5: (ModuleRequirement(2, 2, 120), ModuleRequirement(1, 1, 180))}
 
     assert _apply_operational_demand({5: {1: 60}}, modules, {5: planned}) == {5: expected}
+
+
+def test_a_joint_unit_takes_the_last_adjustment_of_any_of_its_classes():
+    early, late = datetime(2026, 10, 1, tzinfo=UTC), datetime(2026, 10, 2, tzinfo=UTC)
+    joint = SimpleNamespace(assignment_id=9, class_ids=(1, 2), subject_id=10)
+    alone = SimpleNamespace(assignment_id=8, class_ids=(3,), subject_id=10)
+    by_subject = {(1, 10): early, (2, 10): late, (3, 11): late}
+
+    assert _unit_adjustments(by_subject, [joint, alone]) == {9: late}

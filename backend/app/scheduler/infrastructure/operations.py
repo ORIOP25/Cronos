@@ -40,6 +40,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerVersionV1,
 )
 from app.scheduler.infrastructure.progress import (
+    MANUAL_ADJUST_PREFIX,
     load_executed_minutes,
     load_execution_entries,
     load_late_room,
@@ -2398,7 +2399,7 @@ async def adjust_class_progress(
                 year.id,
                 assignment_id,
                 ExecutionEntry(
-                    f"manual-adjust:{uuid4()}",
+                    f"{MANUAL_ADJUST_PREFIX}{uuid4()}",
                     1,
                     membership_id,
                     "Acerto manual de progresso",
@@ -2440,7 +2441,7 @@ async def _record_manual_reduction(
             for credit in entry.credits:
                 reversed_by_module[(entry.reversal_of, credit.module_id)] += abs(credit.minutes)
     remaining = minutes
-    origin = f"manual-adjust:{uuid4()}"
+    origin = f"{MANUAL_ADJUST_PREFIX}{uuid4()}"
     revision = 1
     for entry in reversed(entries):
         if remaining <= 0:

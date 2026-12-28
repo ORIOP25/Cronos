@@ -163,6 +163,7 @@ async def test_submitted_past_lesson_is_not_history_for_the_generator(db_session
         lessons.lessons,
         {},
         {},
+        {},
         now_utc=NOW,
     )
 

@@ -11,7 +11,6 @@ from app import models
 from app.scheduler.application.generation import generate_complete
 from app.scheduler.application.recovery import repair_schedule
 from app.scheduler.domain.candidate import SchedulingStrategy
-from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
 from app.scheduler.domain.results import OUTCOME_COMPLETE, OUTCOME_PARTIAL
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
@@ -20,7 +19,7 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonSliceV1,
     SchedulerProposalV1,
 )
-from app.scheduler.infrastructure.progress import record_execution
+from app.scheduler.infrastructure.operations import record_lesson_log
 from app.scheduler.infrastructure.search import search_adaptive_schedule, search_complete_schedule
 from app.scheduler.infrastructure.snapshot import load_snapshot
 from app.services.scheduler_fingerprint_service import SchedulerFingerprintService
@@ -41,6 +40,20 @@ BASE_URL = "/api/v1/scheduler/deadline-authorizations"
 
 def _auth_headers(clerk_user_id: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {clerk_user_id}"}
+
+
+async def _log_given(db_session, seed, lesson) -> None:
+    """Log a lesson as given, as the app does: the hours come with the log."""
+    await record_lesson_log(
+        db_session,
+        seed.organization.id,
+        membership_id=seed.membership.id,
+        lesson_id=lesson.id,
+        status="COMPLETED",
+        summary="Aula lecionada",
+        notes=None,
+        now_utc=lesson.ends_at,
+    )
 
 
 async def _seed_school_with_monday_grid(
@@ -619,12 +632,13 @@ class TestDeadlineAuthorizationSnapshotAndEngine:
         seed.state.active_schedule_version_id = str(version.id)
         seed.state.school_year_publication_state = models.SchoolYearPublicationState.PUBLISHED
 
+        lessons_db = []
         for index, lesson_date in enumerate(
             [date(2026, 9, 7), date(2026, 9, 8), date(2026, 9, 14), date(2026, 9, 21)],
             start=1,
         ):
             start, end = lesson_interval(lesson_date, 8, 60)
-            await add_lesson(
+            lesson_row = await add_lesson(
                 db_session,
                 seed,
                 version,
@@ -634,22 +648,19 @@ class TestDeadlineAuthorizationSnapshotAndEngine:
                 end=end,
                 teaching_unit_key=f"A:{seed.assignment.id}",
             )
+            db_session.add(
+                SchedulerLessonSliceV1(
+                    organization_id=seed.organization.id,
+                    school_year_id=seed.year.id,
+                    lesson_id=lesson_row.id,
+                    module_id=seed.module.id,
+                    offset_minutes=(index - 1) * 60,
+                    minutes=60,
+                )
+            )
+            lessons_db.append(lesson_row)
 
-        await record_execution(
-            db_session,
-            seed.organization.id,
-            seed.year.id,
-            seed.assignment.id,
-            ExecutionEntry(
-                "exec:1",
-                1,
-                seed.membership.id,
-                "Aula lecionada",
-                (ModuleCredit(seed.module.id, 60),),
-                recorded_at=datetime.combine(date(2026, 9, 7), time(10, 0), tzinfo=UTC),
-            ),
-            planning_relevant=True,
-        )
+        await _log_given(db_session, seed, lessons_db[0])
         # Sep 14 becomes blocked; class has no deadline authorization -> recovery keeps Sep 8
         # and drops Sep 21 without placing anything after preferred_end_date.
         db_session.add(
@@ -736,21 +747,7 @@ class TestDeadlineAuthorizationSnapshotAndEngine:
             )
             lessons_db.append(lesson_row)
 
-        await record_execution(
-            db_session,
-            seed.organization.id,
-            seed.year.id,
-            seed.assignment.id,
-            ExecutionEntry(
-                "exec:1",
-                1,
-                seed.membership.id,
-                "Aula lecionada",
-                (ModuleCredit(seed.module.id, 60),),
-                recorded_at=datetime.combine(date(2026, 9, 7), time(10, 0), tzinfo=UTC),
-            ),
-            planning_relevant=True,
-        )
+        await _log_given(db_session, seed, lessons_db[0])
         await db_session.commit()
 
         grant = await async_client.post(
@@ -792,21 +789,7 @@ class TestDeadlineAuthorizationSnapshotAndEngine:
 
         # Part B: past/started lesson after preferred_end_date (Sep 21) is never deleted on revoke
         # and stays protected in load_snapshot even without authorization.
-        await record_execution(
-            db_session,
-            seed.organization.id,
-            seed.year.id,
-            seed.assignment.id,
-            ExecutionEntry(
-                "exec:2",
-                1,
-                seed.membership.id,
-                "Aula lecionada",
-                (ModuleCredit(seed.module.id, 60),),
-                recorded_at=datetime.combine(date(2026, 9, 14), time(10, 0), tzinfo=UTC),
-            ),
-            planning_relevant=True,
-        )
+        await _log_given(db_session, seed, lessons_db[1])
         await db_session.commit()
 
         await db_session.refresh(lessons_db[2])

@@ -119,7 +119,11 @@ from app.scheduler.infrastructure.models import (
     SchedulerRecoveryReservationV1,
     SchedulerVersionV1,
 )
-from app.scheduler.infrastructure.progress import load_open_debt, load_planning_requirements
+from app.scheduler.infrastructure.progress import (
+    load_manual_adjustments,
+    load_open_debt,
+    load_planning_requirements,
+)
 from app.scheduler.infrastructure.rule_translation import (
     Directory,
     LessonScope,
@@ -195,6 +199,8 @@ class SnapshotBundle:
     # row back to a real assignment FK and links each sister to its own source.
     accounting_classes: Mapping[int, int] = field(default_factory=dict)
     base_lesson_classes: Mapping[int, Mapping[int, int]] = field(default_factory=dict)
+    # Last adjustment by hand, per unit. Outside the snapshot and the digest.
+    adjusted_at: Mapping[int, datetime] = field(default_factory=dict)
     # One code per past lesson kept as history without credit. Outside the
     # snapshot, so the digest of a school without such lessons stays unchanged.
     warnings: tuple[str, ...] = ()
@@ -393,6 +399,9 @@ async def load_snapshot(
     unit_accounting = {
         unit_id: tuple(payers) for unit_id, payers in unit_plan.accounting_assignments.items()
     }
+    adjusted_at = _unit_adjustments(
+        await load_manual_adjustments(db, organization_id, year.id), domain_assignments
+    )
     inactive_teacher_ids = await _load_inactive_teacher_ids(
         db,
         organization_id,
@@ -573,6 +582,7 @@ async def load_snapshot(
         protected_dates=protected_dates,
         assignments={row.assignment_id: row for row in domain_assignments},
         executed=executed,
+        adjusted_at=adjusted_at,
         unit_keys=unit_plan.unit_ids,
         class_ids_by_unit=class_ids_by_unit,
         accounting_classes=accounting_classes,
@@ -692,6 +702,7 @@ async def load_snapshot(
         unit_keys=MappingProxyType(dict(unit_plan.unit_ids)),
         unit_accounting=MappingProxyType(dict(unit_accounting)),
         accounting_classes=MappingProxyType(dict(accounting_classes)),
+        adjusted_at=MappingProxyType(adjusted_at),
         base_lesson_classes=MappingProxyType(
             {
                 identity: MappingProxyType(dict(rows))
@@ -1090,6 +1101,21 @@ def _apply_operational_demand(
                 left -= taken
         result[assignment_id] = progress_after(ordered, progress, left)
     return result
+
+
+def _unit_adjustments(
+    by_subject: Mapping[tuple[int, int], datetime], units: Sequence[Assignment]
+) -> dict[int, datetime]:
+    """The last adjustment by hand of each unit, in any of its classes."""
+    moments = {
+        unit.assignment_id: [
+            by_subject[class_id, unit.subject_id]
+            for class_id in unit.class_ids
+            if (class_id, unit.subject_id) in by_subject
+        ]
+        for unit in units
+    }
+    return {unit_id: max(rows) for unit_id, rows in moments.items() if rows}
 
 
 async def _load_grid_settings(
@@ -2647,6 +2673,7 @@ async def _load_baseline(
     protected_dates: frozenset[date],
     assignments: Mapping[int, Assignment] | None = None,
     executed: Mapping[int, Mapping[int, int]] | None = None,
+    adjusted_at: Mapping[int, datetime] = MappingProxyType({}),
     unit_keys: Mapping[str, int] | None = None,
     class_ids_by_unit: Mapping[int, tuple[int, ...]] | None = None,
     accounting_classes: Mapping[int, int] | None = None,
@@ -2720,6 +2747,7 @@ async def _load_baseline(
             (*baseline, *retired),
             assignments,
             executed,
+            adjusted_at,
             now_utc=now_utc,
             retired_ids=unresolved,
         )
@@ -3092,6 +3120,7 @@ async def split_version_history(
     lessons: Sequence[ScheduledLesson],
     assignments: Mapping[int, Assignment],
     executed: Mapping[int, Mapping[int, int]],
+    adjusted_at: Mapping[int, datetime],
     *,
     now_utc: datetime,
     retired_ids: Set[int] = frozenset(),
@@ -3109,6 +3138,7 @@ async def split_version_history(
         lessons,
         assignments,
         executed,
+        adjusted_at,
         now_utc=now_utc,
         retired_ids=retired_ids,
     )
@@ -3123,6 +3153,7 @@ async def _split_version_history(
     lessons: Sequence[ScheduledLesson],
     assignments: Mapping[int, Assignment],
     executed: Mapping[int, Mapping[int, int]],
+    adjusted_at: Mapping[int, datetime],
     *,
     now_utc: datetime,
     retired_ids: Set[int],
@@ -3141,7 +3172,7 @@ async def _split_version_history(
     unlogged = tuple(row for row in planned if str(row.lesson_id) not in logged)
     past = tuple(row for row in unlogged if row.period.start_utc <= now_utc)
     future = tuple(row for row in unlogged if row.period.start_utc > now_utc)
-    consumed, protected = split_consumed_lessons(past, assignments, executed)
+    consumed, protected = split_consumed_lessons(past, executed, adjusted_at)
     protected, uncredited = split_uncredited_lessons(protected, assignments, executed)
     retired_history = tuple(
         row for row in retired if str(row.lesson_id) in logged or row.period.start_utc <= now_utc
@@ -3150,8 +3181,8 @@ async def _split_version_history(
         *uncredited,
         *(row for row in retired_history if str(row.lesson_id) not in logged),
     )
-    # Manual ledger corrections change future demand. A hypothetical future
-    # lesson covered by those minutes was never operational history.
+    # Hours set by hand change future demand. A hypothetical future lesson
+    # covered by those minutes was never operational history.
     return (
         (*history, *consumed, *uncredited, *retired_history),
         (*protected, *future),

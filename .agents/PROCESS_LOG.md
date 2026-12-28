@@ -54,6 +54,7 @@ Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao 
 | 28 dez 2026 | Uma fotografia a 1440 mostrou duas aulas da mesma hora a tapar o dia seguinte. Testes e três revisões não viram | Horário por sala, `week-grid.css` | 1 | Já é regra: ver cada ecrã alterado nas três larguras |
 | 28 dez 2026 | A conta de horas do ensaio real, turma a turma, viu duas horas a mais que nenhum teste via: a atualização não descontava as horas de substituições marcadas para o módulo seguinte | Teste `test_planned_substitutions_use_up_the_hours_of_the_substitute_subject`: falhou antes da correção e passou depois | 1 | Corrigido com teste |
 | 28 dez 2026 | A primeira correção dessas horas estava incompleta, e uma correção seguinte trouxe uma falha nova. Só pararam de aparecer à quarta revisão | Commits `9efd3b6d`, `2de255ba`, `bd3bf83d` e `199a3de3` | 1 | Registado: rever de novo cada correção que muda a mesma regra |
+| 28 dez 2026 | A aceitação da fase 5 usou um ano sem aulas passadas e por isso não viu uma hora a mais. O ensaio no browser, com o ano a meio e sumários em falta, viu-a logo | Testes `test_a_planned_substitution_never_stands_for_a_past_lesson_nobody_logged` e `test_a_lesson_without_a_log_before_logged_ones_still_counts`: falharam antes e passaram depois | 1 | Corrigido com teste. A próxima aceitação deve incluir um ano a meio |
 
 ## Antes do processo novo
 

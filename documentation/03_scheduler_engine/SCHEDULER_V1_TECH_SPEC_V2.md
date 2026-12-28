@@ -522,6 +522,7 @@ The administrator reviews availability or the protection window; recovery never 
 `COMPLETED` and `OCCURRENCE` logs remain operational history between versions.
 Started published lessons keep their recorded `ScheduledLesson.teacher_id`, while future lessons pass to their unit's current teacher (`hand_over_future_lessons`) and are released on conflict or unavailability.
 Past unlogged lessons that exceed remaining curriculum room or belong to a retired assignment remain history without credit (`split_uncredited_lessons`), emitting `PAST_LESSON_WITHOUT_CREDIT` warnings outside the snapshot digest.
+Any other past unlogged lesson keeps its credit. Only hours that a person set by hand after the lesson can stand for it (`split_consumed_lessons`): never the log of another lesson, nor a planned substitution. A lesson before such an adjustment of its subject keeps the rule by offsets, where any executed minute can cover it.
 An unperformed lesson leaves uncovered demand and never contributes protected planned credit.
 Manual corrections do not classify unlogged future lessons as executed history.
 New debt reservations belong after the stability window. Previously frozen reservations remain attached.

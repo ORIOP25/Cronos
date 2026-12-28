@@ -56,6 +56,8 @@ from app.scheduler.infrastructure.models import (
 from app.scheduler.infrastructure.steady_reads import steady
 
 ERR_MISSING_STATE = "Scheduler school-year state does not exist."
+# Origin of the hours of a module that a person set by hand.
+MANUAL_ADJUST_PREFIX = "manual-adjust:"
 
 
 async def _locked_assignment(
@@ -1502,6 +1504,33 @@ async def load_credited_modules(
     for assignment_id, module_id in rows:
         credited[assignment_id].add(module_id)
     return credited
+
+
+async def load_manual_adjustments(
+    db: AsyncSession, organization_id: int, school_year_id: int
+) -> dict[tuple[int, int], datetime]:
+    """When a person last set hours of each class and subject by hand.
+
+    By subject, not by module: hours that do not fit in one module go to another. All
+    its teachers count together, because a module can change teacher afterwards.
+    """
+    key = (CurricularAssignment.class_id, CurricularAssignment.subject_id)
+    rows = await db.execute(
+        select(*key, func.max(CurricularExecution.recorded_at))
+        .select_from(CurricularExecution)
+        .join(
+            CurricularAssignment,
+            (CurricularAssignment.organization_id == CurricularExecution.organization_id)
+            & (CurricularAssignment.id == CurricularExecution.assignment_id),
+        )
+        .where(
+            CurricularExecution.organization_id == organization_id,
+            CurricularExecution.origin.startswith(MANUAL_ADJUST_PREFIX),
+            CurricularAssignment.school_year_id == school_year_id,
+        )
+        .group_by(*key)
+    )
+    return {(class_id, subject_id): moment for class_id, subject_id, moment in rows}
 
 
 async def store_requirements(
