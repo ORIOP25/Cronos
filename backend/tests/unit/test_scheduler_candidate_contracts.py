@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 
@@ -7,6 +7,7 @@ from app.scheduler.domain.calendar import normalize_period
 from app.scheduler.domain.candidate import (
     Assignment,
     GridSlot,
+    HandCount,
     PlanningSnapshot,
     ScheduledLesson,
     SchedulingStrategy,
@@ -391,12 +392,15 @@ def test_a_past_lesson_of_a_module_the_assignment_no_longer_holds_is_history_wit
     )
 
 
+def _hand_count(minutes: int, adjusted_at=datetime(2026, 9, 30, tzinfo=UTC)) -> HandCount:
+    return HandCount({1: minutes}, adjusted_at)
+
+
 def test_split_consumed_lessons_keeps_partially_overlapped_lessons_active_without_error():
-    assignment = _assignment(modules=(ModuleRequirement(1, 1, 120),))
     first = _taught(1, 1, date(2026, 9, 14))
     second = replace(_taught(2, 1, date(2026, 9, 15)), slices=(ModuleSlice(2, 1, 60, 60),))
 
-    consumed, active = split_consumed_lessons([first, second], {1: assignment}, {1: {1: 90}})
+    consumed, active = split_consumed_lessons([first, second], {1: _hand_count(90)})
 
     assert ([row.lesson_id for row in consumed], [row.lesson_id for row in active]) == (
         [1],
@@ -405,7 +409,6 @@ def test_split_consumed_lessons_keeps_partially_overlapped_lessons_active_withou
 
 
 def test_split_consumed_lessons_does_not_over_advance_cursor_after_partial_overlap():
-    assignment = _assignment(modules=(ModuleRequirement(1, 1, 120),))
     lesson1 = _taught(1, 1, date(2026, 9, 14))
     lesson2 = replace(
         _taught(2, 1, date(2026, 9, 15)),
@@ -413,9 +416,19 @@ def test_split_consumed_lessons_does_not_over_advance_cursor_after_partial_overl
         credit_minutes=50,
     )
 
-    consumed, active = split_consumed_lessons([lesson1, lesson2], {1: assignment}, {1: {1: 50}})
+    consumed, active = split_consumed_lessons([lesson1, lesson2], {1: _hand_count(50)})
 
     assert (consumed, active) == ((), (lesson1, lesson2))
+
+
+def test_only_hours_set_by_hand_after_a_lesson_stand_for_it():
+    lesson = _taught(1, 1, date(2026, 9, 14))
+
+    before, after = lesson.period.start_utc - timedelta(minutes=1), lesson.period.start_utc
+
+    assert split_consumed_lessons([lesson], {}) == ((), (lesson,))
+    assert split_consumed_lessons([lesson], {1: _hand_count(60, before)}) == ((), (lesson,))
+    assert split_consumed_lessons([lesson], {1: _hand_count(60, after)}) == ((lesson,), ())
 
 
 def test_split_uncredited_lessons_sends_partial_room_overflow_in_closed_assignment_to_uncredited():

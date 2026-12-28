@@ -56,6 +56,8 @@ from app.scheduler.infrastructure.models import (
 from app.scheduler.infrastructure.steady_reads import steady
 
 ERR_MISSING_STATE = "Scheduler school-year state does not exist."
+# Origin of the hours of a module that a person set by hand.
+MANUAL_ADJUST_PREFIX = "manual-adjust:"
 
 
 async def _locked_assignment(
@@ -1502,6 +1504,22 @@ async def load_credited_modules(
     for assignment_id, module_id in rows:
         credited[assignment_id].add(module_id)
     return credited
+
+
+async def load_manual_adjustments(
+    db: AsyncSession, organization_id: int, assignment_ids: Sequence[int]
+) -> dict[int, datetime]:
+    """The last time a person set the hours of each assignment by hand."""
+    rows = await db.execute(
+        select(CurricularExecution.assignment_id, func.max(CurricularExecution.recorded_at))
+        .where(
+            CurricularExecution.organization_id == organization_id,
+            CurricularExecution.assignment_id.in_(assignment_ids),
+            CurricularExecution.origin.startswith(MANUAL_ADJUST_PREFIX),
+        )
+        .group_by(CurricularExecution.assignment_id)
+    )
+    return dict(rows.tuples().all())
 
 
 async def store_requirements(

@@ -27,7 +27,7 @@ from test_planned_credit import (
 )
 from test_planned_credit_absences import _block_of, _decide, _report, _substitution_school
 
-from app import models
+from app import models, schemas
 from app.scheduler.composition import generate_schedule
 from app.scheduler.domain.candidate import SchedulingStrategy, UnavailableResource
 from app.scheduler.domain.results import OUTCOME_COMPLETE
@@ -38,7 +38,11 @@ from app.scheduler.infrastructure.models import (
     SchedulerLessonV1,
     SchedulerVersionV1,
 )
-from app.scheduler.infrastructure.operations import class_progress_map
+from app.scheduler.infrastructure.operations import (
+    adjust_class_progress,
+    class_progress_map,
+    record_lesson_log,
+)
 from app.scheduler.infrastructure.planned_credit import (
     NO_ROOM_WARNING,
     CreditWarning,
@@ -124,6 +128,104 @@ async def test_f1_r27_completed_substitution_stops_reserving_resources_and_deman
                 resource_type, resource_id, lesson.school_date
             )
         )
+
+
+async def _credited_past_lessons(db_session, seed, assignment_id: int, *, now) -> list[int]:
+    """Keys of the past lessons without a log that the engine counts as given."""
+    bundle = await load_snapshot(
+        db_session,
+        seed.organization.id,
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        now_utc=now,
+        school_year_id=seed.year.id,
+    )
+    return [
+        row.lesson_id
+        for row in bundle.snapshot.protected_lessons
+        if row.assignment_id == assignment_id
+    ]
+
+
+async def test_a_planned_substitution_never_stands_for_a_past_lesson_nobody_logged(db_session):
+    seed, version, (lesson,), _teacher, module, substitute = await _substitution_school(
+        db_session, prefix="r27_past"
+    )
+    lesson.stable_key = "1"
+    seed.year.preferred_end_date = seed.year.hard_end_date
+    db_session.add(
+        models.Room(
+            name="Auditório R27",
+            capacity=60,
+            organization_id=seed.organization.id,
+            room_type_id=seed.room.room_type_id,
+        )
+    )
+    given = await _past_lesson(
+        db_session, seed, version, index=-1, assignment_id=substitute.id, stable_key="2"
+    )
+    await db_session.execute(
+        update(SchedulerLessonSliceV1)
+        .where(SchedulerLessonSliceV1.lesson_id == given.id)
+        .values(module_id=module.id)
+    )
+    await db_session.commit()
+    now = lesson.starts_at - timedelta(hours=1)
+
+    assert await _credited_past_lessons(db_session, seed, substitute.id, now=now) == [2]
+
+    # Hours set by hand stand for the lesson only when they reach it without the plan.
+    await db_session.execute(
+        update(models.OrganizationSettings)
+        .where(models.OrganizationSettings.organization_id == seed.organization.id)
+        .values(lesson_logs_enabled=True)
+    )
+    for hours, counted in ((0.5, [2]), (1, [])):
+        await adjust_class_progress(
+            db_session,
+            seed.organization.id,
+            seed.class_.id,
+            [schemas.ClassProgressUpdate(module_id=module.id, hours_completed=hours)],
+            membership_id=seed.membership.id,
+            now_utc=now,
+        )
+        await db_session.commit()
+        assert await _credited_past_lessons(db_session, seed, substitute.id, now=now) == counted
+
+
+async def test_a_lesson_without_a_log_before_logged_ones_still_counts(db_session):
+    seed, version = await _school(db_session, prefix="log_gap", logs_enabled=True)
+    seed.year.preferred_end_date = seed.year.hard_end_date
+    lessons = []
+    for index in range(3):
+        db_session.add(
+            models.Timeslot(
+                organization_id=seed.organization.id,
+                day_of_week=(FIRST_DAY + timedelta(days=index)).weekday(),
+                start_time=time(10, 0),
+                end_time=time(11, 0),
+            )
+        )
+        row = await _past_lesson(db_session, seed, version, index=index, stable_key=str(index + 1))
+        await db_session.execute(
+            update(SchedulerLessonSliceV1)
+            .where(SchedulerLessonSliceV1.lesson_id == row.id)
+            .values(offset_minutes=60 * index)
+        )
+        lessons.append(row)
+    for row in lessons[1:]:
+        await record_lesson_log(
+            db_session,
+            seed.organization.id,
+            membership_id=seed.membership.id,
+            lesson_id=row.id,
+            status="COMPLETED",
+            summary="Dada.",
+            notes=None,
+            now_utc=row.ends_at,
+        )
+    await db_session.commit()
+
+    assert await _credited_past_lessons(db_session, seed, seed.assignment.id, now=NOW) == [1]
 
 
 async def test_w11_completed_zero_credit_lesson_stays_history_on_adaptive_recovery(
