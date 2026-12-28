@@ -198,6 +198,16 @@ Invariants: `PUT` replaces the whole set for the resolved grid; a missing row is
 
 Invariants: one solver at a time; lock school state before job or proposal; approval revalidates and never runs the solver; the API never imports OR-Tools.
 
+### Edits of the timetable by hand
+
+| Layer | Location |
+| :--- | :--- |
+| Endpoints | `api/v1/endpoints/lesson_edits.py` (`/lesson-edits`) |
+| Engine | `scheduler/domain/manual_edit.py` (the judge), `scheduler/infrastructure/manual_edit.py` (reads, writes and history), `snapshot.py` (`SnapshotScope`) |
+| Persistence | `scheduler_lesson_v1`, `scheduler_lesson_slice_v1`, `scheduler_version_unplaced_v1`, `scheduler_state_version_events` |
+| Tests | `unit/test_manual_edit_v1.py`; `integration/committed/test_lesson_places_api.py`, `test_lesson_move_api.py`, `test_lesson_create_remove_api.py` |
+| Guide | [Scheduler Engine](../03_scheduler_engine/README.md) |
+
 ### Lesson logs, occurrences, and substitutions
 
 | Layer | Location |

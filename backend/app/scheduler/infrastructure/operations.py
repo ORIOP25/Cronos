@@ -1067,8 +1067,8 @@ async def lock_school_year_state(
 
     Every schedule mutator takes this lock before any mutable log or block row,
     so ``state -> logs`` holds for all of them. That single ordered lock is what
-    keeps the operation transactions atomic without locking the immutable
-    published lesson rows, which the runtime role may not update.
+    keeps the operation transactions atomic without locking the published lesson
+    rows: an edit by hand, the only writer of them, takes it too.
     """
     state = await db.scalar(
         select(models.SchedulerSchoolYearState)
@@ -1090,9 +1090,8 @@ async def lesson_siblings(
     A lesson without a joint group returns just its own row. The rows share the
     stable key, date, teacher, room, interval, credit and slices (J12).
 
-    The published lesson rows are immutable after publication and the runtime
-    role holds only ``SELECT, INSERT`` on them, so this read is never locked.
-    Concurrency is serialized by the school-year state lock and the mutable
+    This read is not locked. Only an edit by hand changes a published lesson, and
+    never one with a record. Concurrency is serialized by the school-year state lock and the mutable
     ``scheduler_lesson_log_v1`` rows, which are locked ``FOR UPDATE`` by ``id``.
     """
     rows = (
