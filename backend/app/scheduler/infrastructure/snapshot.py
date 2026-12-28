@@ -1064,10 +1064,9 @@ def _apply_operational_demand(
 ) -> dict[int, dict[int, int]]:
     """Fold planned substitution minutes into the consumed demand.
 
-    The frontier is capped per module by the curricular requirement: an
-    out-of-date plan can never push the snapshot outside its required minutes.
-    ponytail: per-module cap; upgrade to a sequential frontier if a block ever
-    needs capacity from several modules.
+    A module takes at most what it still needs, and the rest goes on to the next
+    ones: several substitutions can be planned on a module that ends before the last.
+    An out-of-date plan can never push the snapshot outside its required minutes.
     """
     result: dict[int, dict[int, int]] = {
         assignment_id: dict(modules) for assignment_id, modules in executed.items()
@@ -1076,15 +1075,14 @@ def _apply_operational_demand(
         required_modules = requirements.get(assignment_id)
         if not required_modules:
             continue
-        required = {module.module_id: module.required_minutes for module in required_modules}
-        for module_id, minutes in modules.items():
-            if module_id not in required:
-                continue
-            current = result.setdefault(assignment_id, {}).get(module_id, 0)
-            capacity = required[module_id] - current
-            if capacity <= 0:
-                continue
-            result[assignment_id][module_id] = current + min(minutes, capacity)
+        waiting = 0
+        for module in sorted(required_modules, key=lambda row: (row.sequence, row.module_id)):
+            waiting += modules.get(module.module_id, 0)
+            current = result.setdefault(assignment_id, {}).get(module.module_id, 0)
+            taken = min(waiting, max(0, module.required_minutes - current))
+            if taken:
+                result[assignment_id][module.module_id] = current + taken
+                waiting -= taken
     return result
 
 

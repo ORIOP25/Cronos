@@ -505,6 +505,30 @@ async def _engine_view(loaded: Any, version_id: int) -> list[Complaint]:
     ]
 
 
+async def _full_teachers(loaded: Any, version_id: int) -> set[int]:
+    """Teachers with hours that the generation could not place."""
+    from sqlalchemy import and_, select
+
+    from app.db.tenant import set_async_tenant_context
+    from app.scheduler.infrastructure.models import CurricularAssignment, SchedulerVersionUnplacedV1
+
+    left = SchedulerVersionUnplacedV1
+    async with loaded.session_factory() as db:
+        await set_async_tenant_context(db, loaded.org_id)
+        rows = await db.scalars(
+            select(CurricularAssignment.teacher_id)
+            .join(
+                left,
+                and_(
+                    left.assignment_id == CurricularAssignment.id,
+                    left.organization_id == CurricularAssignment.organization_id,
+                ),
+            )
+            .where(left.organization_id == loaded.org_id, left.version_id == version_id)
+        )
+        return set(rows)
+
+
 async def _follow_the_modules(loaded: Any, version_id: int, units: Set[int]) -> set[int]:
     """The units whose modules go on without the lessons that the absences took."""
     from sqlalchemy import and_, func, select
@@ -620,19 +644,22 @@ async def _remove_lessons(
     monday: date,
     unplaced: Mapping[int, int],
     in_a_row: Set[int],
+    full_teachers: Set[int],
     state: DayToDay,
 ) -> list[dict[str, Any]]:
     """Remove lessons of different units and keep the hour that each one leaves empty.
 
-    Never of a subject in a row: its only legal hour can be the one that it leaves, on a day
-    where a generation adds nothing. The handover of the phase names this limit.
+    Two kinds of lesson have no promise of another hour, and the handover of the phase names
+    them. A subject in a row: its only legal hour can be the one that it leaves, on a day
+    where a generation adds nothing. A teacher who already had hours without a place: the
+    generation gives their free hours to any of their lessons.
     """
     holes: list[dict[str, Any]] = []
     for row in lessons:
         if len(holes) == REMOVALS:
             break
         unit = int(row["assignment_id"])
-        if unit in state.removed or unit in in_a_row:
+        if unit in state.removed or unit in in_a_row or row["teacher_id"] in full_teachers:
             continue
         answer = (await office.places(row["lesson_id"], monday)).json()
         if answer["lock"] or len(answer["lesson"]["class_ids"]) > 1:
@@ -880,7 +907,15 @@ async def day_to_day(
         week = await _lessons_of(loaded, version_id, monday)
         rng.shuffle(week)
         report["removed"] = len(
-            await _remove_lessons(office, week, monday, unplaced, facts.in_a_row, state)
+            await _remove_lessons(
+                office,
+                week,
+                monday,
+                unplaced,
+                facts.in_a_row,
+                await _full_teachers(loaded, version_id),
+                state,
+            )
         )
         week = await _lessons_of(loaded, version_id, monday)
         rng.shuffle(week)

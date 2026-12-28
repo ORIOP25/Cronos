@@ -234,6 +234,7 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 - Os ecrãs (S12, S13) foram para produção num pull request próprio, antes da aceitação (S14), que fecha com S18.
 - O plano não previa a correção #401: uma turma com uma aula conjunta e uma aula própria da mesma disciplina não conseguia gerar depois de várias faltas do professor.
 - O plano não previa a correção #405: com um ano real, registar uma semana de faltas demorava 15 a 19 s, uma sugestão podia tirar o almoço ao substituto num dia num só edifício, e uma geração podia pôr aulas num dia com falta do professor.
+- O ensaio final encontrou mais um defeito, corrigido com o fecho: as substituições já marcadas não contavam para as horas que a disciplina do substituto ainda tinha. Ficavam todas no mesmo módulo, mesmo depois de ele acabar, e a geração planeava essas horas a mais.
 - As migrações são `0027` e `0028`, porque `0026_scheduler_read_indexes` já existia.
 
 **Riscos abertos:**
@@ -241,7 +242,9 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 - Uma turma com aula conjunta e aula própria da mesma disciplina recebe as dívidas por idade, numa só passagem. Se as aulas perdidas tiverem durações diferentes, a app pode não ver uma arrumação que existe e recusar a geração com `DEBT_EXCEEDS_RECOVERY_CAPACITY`. Com aulas da mesma duração não acontece.
 - `configure_school_year` toma os bloqueios por uma ordem mais antiga do que uma edição à mão, por isso os dois ao mesmo tempo podem acabar num impasse da base de dados, que cancela um deles.
 - Um evento do calendário pertence ao ano em que a data de início da escola estava quando foi criado. Se a escola mudar essa data de um ano civil para outro, os eventos antigos deixam de contar, e o ecrã mostra-os fora do ano.
-- Uma geração não acrescenta aulas dentro dos dias protegidos. Uma hora retirada à mão nesses dias a uma disciplina seguida pode por isso ficar por colocar, quando o único sítio legal é o que ela tinha. A direção pode repô-la à mão. O ensaio não retira aulas dessas disciplinas; num ensaio anterior, uma de três horas retiradas ficou assim.
+- Uma geração não acrescenta aulas dentro dos dias protegidos. Uma hora retirada à mão nesses dias a uma disciplina seguida pode por isso ficar por colocar, quando o único sítio legal é o que ela tinha. A direção pode repô-la à mão.
+- Uma hora retirada à mão a um professor que já tem horas por colocar volta a competir com as outras horas dele. A geração seguinte pode dar o lugar a outra aula do mesmo professor.
+- O ensaio retira aulas só fora destes dois casos. Em dois ensaios anteriores, uma de três horas retiradas ficou por colocar, uma vez por cada um destes motivos.
 - Uma geração não conta as aulas substituídas de um dia futuro como aulas da turma. Se tirar desse dia as aulas que estavam entre elas, a turma pode ficar com dois furos. No ensaio aconteceu num dia, com uma aula conjunta de duas turmas. O motor não tem hoje onde contar essas horas; o limite é anterior a esta fase.
 - Entre uma falta e a geração seguinte, o horário publicado ainda tem as aulas perdidas, por isso o validador queixa-se delas se julgar só esse horário.
 

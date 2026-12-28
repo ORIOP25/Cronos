@@ -220,6 +220,7 @@ class LessonFacts:
     assignments: Mapping[tuple[int, int], tuple[AssignmentFact, ...]]
     planning: Mapping[int, tuple[ModuleRequirement, ...]]
     executed: Mapping[int, Mapping[int, int]]
+    planned_minutes: Mapping[int, int]
     earlier_lessons: Mapping[int, tuple[FutureLesson, ...]]
     lesson_future: FutureLesson | None
     joint_group_containing: Mapping[tuple[int, int], int | None]
@@ -658,6 +659,67 @@ async def _week_meetings(
     )
 
 
+async def _planned_substitutions(
+    db: AsyncSession,
+    organization_id: int,
+    assignment_ids: Sequence[int],
+    replaced_key: str,
+    zone: ZoneInfo,
+) -> dict[int, list[FutureLesson]]:
+    """Substitutions that each assignment still has to give, except those of one lesson.
+
+    The next generation takes their hours from the assignment, so they are not free here.
+    """
+    if not assignment_ids:
+        return {}
+    block = models.OperationalScheduleBlock
+    rows = await db.execute(
+        select(
+            block.substitute_curricular_assignment_id,
+            SchedulerLessonV1.id,
+            SchedulerLessonV1.school_date,
+            SchedulerLessonV1.starts_at,
+            SchedulerLessonV1.ends_at,
+            SchedulerLessonV1.credit_minutes,
+        )
+        .join(
+            SchedulerLessonLogV1,
+            and_(
+                SchedulerLessonLogV1.organization_id == block.organization_id,
+                SchedulerLessonLogV1.id == block.source_v1_lesson_log_id,
+            ),
+        )
+        .join(
+            SchedulerLessonV1,
+            and_(
+                SchedulerLessonV1.organization_id == SchedulerLessonLogV1.organization_id,
+                SchedulerLessonV1.id == SchedulerLessonLogV1.lesson_id,
+            ),
+        )
+        .where(
+            block.organization_id == organization_id,
+            block.substitute_curricular_assignment_id.in_(sorted(set(assignment_ids))),
+            block.status == models.OperationalBlockStatus.ACTIVE,
+            block.execution_status != models.OperationalBlockExecutionStatus.COMPLETED,
+            SchedulerLessonV1.credit_minutes > 0,
+            SchedulerLessonV1.stable_key != replaced_key,
+        )
+    )
+    planned: dict[int, list[FutureLesson]] = defaultdict(list)
+    for assignment_id, lesson_id, school_date, starts_at, ends_at, credit_minutes in rows:
+        start_local = starts_at.astimezone(zone)
+        planned[assignment_id].append(
+            FutureLesson(
+                lesson_id,
+                school_date,
+                start_local.hour * 60 + start_local.minute,
+                int((ends_at - starts_at).total_seconds() // 60),
+                credit_minutes,
+            )
+        )
+    return dict(planned)
+
+
 async def load_earlier_lessons(
     db: AsyncSession,
     organization_id: int,
@@ -666,7 +728,10 @@ async def load_earlier_lessons(
     lesson,
     zone: ZoneInfo,
 ) -> dict[int, tuple[FutureLesson, ...]]:
-    """Published lessons of many assignments before the replaced lesson, not yet executed."""
+    """Lessons and planned substitutions of many assignments before the replaced lesson.
+
+    Only the ones not yet executed.
+    """
     if not version_id or not assignment_ids:
         return {}
     rows = (
@@ -693,8 +758,6 @@ async def load_earlier_lessons(
             )
         )
     ).all()
-    if not rows:
-        return {}
     lineage = {row.id for row in rows} | {
         row.source_lesson_id for row in rows if row.source_lesson_id is not None
     }
@@ -710,7 +773,16 @@ async def load_earlier_lessons(
             )
         )
     )
+    replaced_start = lesson.starts_at.astimezone(zone)
+    replaced_at = (lesson.school_date, replaced_start.hour * 60 + replaced_start.minute)
     earlier: dict[int, list[FutureLesson]] = defaultdict(list)
+    planned = await _planned_substitutions(
+        db, organization_id, assignment_ids, lesson.stable_key, zone
+    )
+    for assignment_id, substitutions in planned.items():
+        earlier[assignment_id].extend(
+            row for row in substitutions if (row.school_date, row.start_minute) < replaced_at
+        )
     for (
         assignment_id,
         lesson_id,
@@ -762,6 +834,7 @@ async def load_lesson_facts(
             assignments={},
             planning={},
             executed={},
+            planned_minutes={},
             earlier_lessons={},
             lesson_future=None,
             joint_group_containing={},
@@ -1085,6 +1158,14 @@ async def load_lesson_facts(
         int((lesson.ends_at - lesson.starts_at).total_seconds() // 60),
         lesson.credit_minutes,
     )
+    planned_minutes = {
+        assignment_id: sum(row.credit_minutes for row in rows)
+        for assignment_id, rows in (
+            await _planned_substitutions(
+                db, organization_id, all_assignment_ids, lesson.stable_key, zone
+            )
+        ).items()
+    }
     earlier_lessons: dict[int, tuple[FutureLesson, ...]] = {}
     if all_assignment_ids and any(
         rule.kind is RuleKind.NO_LESSONS and rule.ids(TargetKind.MODULE)
@@ -1544,6 +1625,7 @@ async def load_lesson_facts(
         assignments=assignment_facts,
         planning=planning,
         executed=executed,
+        planned_minutes=planned_minutes,
         earlier_lessons=earlier_lessons,
         lesson_future=lesson_future,
         joint_group_containing=joint_group_containing,

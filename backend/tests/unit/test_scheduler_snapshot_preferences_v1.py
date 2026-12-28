@@ -6,6 +6,8 @@ same levels and names as the teachers (D01, D02).
 
 from dataclasses import replace
 
+import pytest
+
 from app.scheduler.domain.candidate import (
     CandidateSchedule,
     GridSlot,
@@ -13,9 +15,13 @@ from app.scheduler.domain.candidate import (
     Unavailability,
     UnavailableResource,
 )
-from app.scheduler.domain.projection import ModuleSlice
+from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 from app.scheduler.domain.quality import measure_initial_quality
-from app.scheduler.infrastructure.snapshot import _CalendarData, _preference_unavailability
+from app.scheduler.infrastructure.snapshot import (
+    _apply_operational_demand,
+    _CalendarData,
+    _preference_unavailability,
+)
 from tests.unit.test_scheduler_class_capacity_v1 import _snapshot, assignment
 from tests.unit.test_scheduler_w04_w05_regressions_v1 import period
 
@@ -126,3 +132,19 @@ def test_a_class_avoid_period_counts_as_a_preference_violation():
     quality = measure_initial_quality(snapshot, CandidateSchedule((lesson,)))
 
     assert quality.preference_cost_minutes == 60
+
+
+@pytest.mark.parametrize(
+    ("planned", "expected"),
+    [
+        pytest.param({1: 60}, {1: 120}, id="inside-the-module"),
+        pytest.param({1: 180}, {1: 180, 2: 60}, id="what-is-left-goes-to-the-next-module"),
+        pytest.param({1: 60, 2: 60}, {1: 120, 2: 60}, id="each-in-its-module"),
+        pytest.param({1: 600}, {1: 180, 2: 120}, id="never-more-than-the-plan"),
+        pytest.param({9: 60}, {1: 60}, id="a-module-that-left-the-plan"),
+    ],
+)
+def test_the_hours_of_planned_substitutions_come_out_of_the_plan(planned, expected):
+    modules = {5: (ModuleRequirement(2, 2, 120), ModuleRequirement(1, 1, 180))}
+
+    assert _apply_operational_demand({5: {1: 60}}, modules, {5: planned}) == {5: expected}
