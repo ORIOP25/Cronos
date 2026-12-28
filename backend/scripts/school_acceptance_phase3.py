@@ -94,6 +94,7 @@ class Phase3Hooks:
         None
     )
     skip_blank_mark: Callable[[Mapping[str, Any]], bool] | None = None
+    given_out_again: Callable[[], Collection[int]] | None = None
 
 
 def _optional_text(value: Any) -> str | None:
@@ -869,16 +870,22 @@ def hours_balance(
     unplaced: Mapping[tuple[int, int], int],
     teachers: Sequence[Mapping[str, Any]],
     weeks: int,
+    together: Mapping[tuple[int, int], int] | None = None,
 ) -> dict[str, Any]:
     """Every demanded minute of a class module is placed or reported as unplaced.
 
     Minutes are class hours: a joint lesson counts for each of its classes.
+    ``together`` names the assignment of the modules that balance as one subject.
     """
-    unbalanced: dict[str, int] = defaultdict(int)
+    differences: dict[tuple[int, Any], int] = defaultdict(int)
     for key in {*demand, *placed, *unplaced}:
-        difference = abs(demand.get(key, 0) - placed.get(key, 0) - unplaced.get(key, 0))
+        subject = (together or {}).get(key)
+        account = key if subject is None else (key[0], ("subject", subject))
+        differences[account] += demand.get(key, 0) - placed.get(key, 0) - unplaced.get(key, 0)
+    unbalanced: dict[str, int] = defaultdict(int)
+    for (class_id, _account), difference in differences.items():
         if difference:
-            unbalanced[str(key[0])] += difference
+            unbalanced[str(class_id)] += abs(difference)
     total, done = sum(demand.values()), sum(placed.values())
     with_demand = [teacher for teacher in teachers if teacher["remaining_minutes"] > 0]
     expected = [
@@ -2106,11 +2113,19 @@ async def _absence_minutes(db: Any, org: int, version_id: int) -> tuple[set[int]
 
 
 async def _hours_report(
-    loaded: Any, *, version_id: int, start: date, to_hard_end: bool, replanned: bool = False
+    loaded: Any,
+    *,
+    version_id: int,
+    start: date,
+    to_hard_end: bool,
+    replanned: bool = False,
+    given_out_again: Collection[int] = (),
 ) -> dict[str, Any]:
     """Read demand from the curricular tables, apart from the engine, and balance it.
 
     ``replanned``: the version comes from a generation after the absences on it.
+    ``given_out_again``: assignments with a lost lesson and an edit by hand. Their modules
+    moved on, proven minute by minute by the caller, so only the subject balances here.
     """
     from sqlalchemy import func, select
 
@@ -2308,6 +2323,11 @@ async def _hours_report(
         unplaced=unplaced,
         teachers=teachers,
         weeks=school_weeks(start, end, blocked),
+        together={
+            (assignments[row.assignment_id].class_id, row.module_id): row.assignment_id
+            for row in requirements
+            if row.assignment_id in given_out_again
+        },
     )
 
 
@@ -2443,7 +2463,13 @@ async def _run_phase_3_checks(
         )
     progress["step"] = "round_1_hours_balance"
     round_1_metrics["hours_balance"] = await _hours_report(
-        loaded, version_id=active_version_id, start=generation_start, to_hard_end=False
+        loaded,
+        version_id=active_version_id,
+        start=generation_start,
+        to_hard_end=False,
+        given_out_again=(
+            hooks.given_out_again() if hooks is not None and hooks.given_out_again else ()
+        ),
     )
     _require_hours("Round 1", round_1_metrics["hours_balance"])
     final_violations = round_1_violations

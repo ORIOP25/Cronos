@@ -46,6 +46,7 @@ class DayToDay:
     seconds: dict[str, list[float]] = field(default_factory=dict)
     refusals: Counter[str] = field(default_factory=Counter)
     absences: list[tuple[int, date]] = field(default_factory=list)
+    given_out_again: set[int] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -538,8 +539,10 @@ async def _full_teachers(loaded: Any, version_id: int) -> set[int]:
         return set(rows)
 
 
-async def _follow_the_modules(loaded: Any, version_id: int, units: Set[int]) -> set[int]:
-    """The units whose modules go on without the lessons that the absences took."""
+async def _follow_the_modules(
+    loaded: Any, version_id: int, units: Set[int]
+) -> dict[int, tuple[int, ...]]:
+    """Units whose modules go on without the lessons lost, with the assignment of each class."""
     from sqlalchemy import and_, func, select
 
     from app.db.tenant import set_async_tenant_context
@@ -552,7 +555,7 @@ async def _follow_the_modules(loaded: Any, version_id: int, units: Set[int]) -> 
 
     org, lesson, log = loaded.org_id, SchedulerLessonV1, SchedulerLessonLogV1
     piece, left = SchedulerLessonSliceV1, SchedulerVersionUnplacedV1
-    good = set()
+    good: dict[int, tuple[int, ...]] = {}
     async with loaded.session_factory() as db:
         await set_async_tenant_context(db, org)
         _version, bundle = await _bundle_of(db, loaded, version_id)
@@ -589,7 +592,7 @@ async def _follow_the_modules(loaded: Any, version_id: int, units: Set[int]) -> 
                 bundle.snapshot.executed_for(unit),
                 unplaced,
             ):
-                good.add(unit)
+                good[unit] = tuple(bundle.unit_accounting[unit])
         await db.rollback()
     return good
 
@@ -958,6 +961,7 @@ async def day_to_day(
     again = {unit for code, unit, _resource in new if code == "MODULE_MISMATCH"}
     explained = await _follow_the_modules(loaded, version_id, again)
     report["modules_given_out_again"] = len(explained)
+    state.given_out_again = {row for classes in explained.values() for row in classes}
     new = {
         about: count
         for about, count in new.items()
@@ -1091,6 +1095,7 @@ async def run_phase_5(config: Any) -> dict[str, Any]:
                 after_setup=lambda loaded: p4run.setup_phase4(loaded, choices=choices, state=rules),
                 after_version=after_version,
                 skip_blank_mark=skip,
+                given_out_again=lambda: state.given_out_again,
             ),
         ),
     )
