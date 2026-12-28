@@ -1,16 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useApiClient } from '../../ApiClientContext'
 import { invalidatePreparationQueries } from '../readiness/data'
-import { invalidateOrgQueries, orgQueryKey } from '../queryKeys'
+import { DYNAMIC_OPTS, invalidateOrgQueries, orgQueryKey } from '../queryKeys'
 import { useOrganization, useAuth } from '@clerk/react'
 
 const STATIC_OPTS = {
   staleTime: 1000 * 60 * 30,
   refetchOnWindowFocus: false,
-}
-
-const DYNAMIC_OPTS = {
-  staleTime: 1000 * 60 * 5, // 5 minutos de "frescura"
 }
 
 export const useTeachers = ({ enabled = true } = {}) => {

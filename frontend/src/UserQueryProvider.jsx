@@ -6,7 +6,8 @@ import { createQueryClient } from './queryClient'
 export function UserQueryProvider({ children }) {
   // Clerk reports undefined while it loads, then null for a visitor: both share the signed-out cache.
   const userId = useAuth({ treatPendingAsSignedOut: false }).userId ?? null
-  const queryClient = useMemo(() => createQueryClient(userId), [userId])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- a new identity replaces the query client
+  const queryClient = useMemo(() => createQueryClient(), [userId])
 
   useEffect(() => () => queryClient.clear(), [queryClient])
 

@@ -200,7 +200,7 @@ function useOrganizationGuardState() {
           headers: { Authorization: `Bearer ${token}` },
         }),
       })
-      queryClient.setQueryData(['current-member', organizationId], currentMember)
+      queryClient.setQueryData(orgQueryKey('current-member', organizationId), currentMember)
     },
     signOut: clerk.signOut,
   }

@@ -7,7 +7,7 @@ function shouldRetryQuery(failureCount, error) {
   return status == null || status === 408 || status === 429 || status >= 500
 }
 
-export function createQueryClient(_identity) {
+export function createQueryClient() {
   return new QueryClient({
     defaultOptions: {
       queries: { retry: shouldRetryQuery, staleTime: 30_000 },

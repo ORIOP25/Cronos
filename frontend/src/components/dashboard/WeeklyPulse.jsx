@@ -1,15 +1,9 @@
 import { Link } from 'react-router-dom'
 import LineChart from './LineChart'
 import { pulseSummary } from '../../features/dashboard/insights'
-import { formatDurationMinutes } from '../../utils/formatUtils'
+import { addDays, formatDurationMinutes } from '../../utils/formatUtils'
 
 const TREND_WEEKS = 12
-
-function addDays(isoDate, days) {
-  const date = new Date(`${isoDate}T12:00:00`)
-  date.setDate(date.getDate() + days)
-  return date.toISOString().slice(0, 10)
-}
 
 function Delta({ current, previous }) {
   if (current === null || previous === null) return <small className="pulse-card__note">Sem comparação com a semana passada</small>

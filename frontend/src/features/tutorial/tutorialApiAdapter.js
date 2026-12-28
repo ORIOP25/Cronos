@@ -290,6 +290,10 @@ function methodNotAllowed({ fail, method, path }) {
 
 function handleBasicRoutes(context) {
   const { method, path, snapshot, read, config, fail } = context
+  if (path === '/school/calendar-events') {
+    if (method !== 'get') return methodNotAllowed(context)
+    return read([])
+  }
   if (path === '/readiness/prevalidation') {
     if (method !== 'get') return methodNotAllowed(context)
     return read({ status: 'READY', fingerprint: null, issues: [] })

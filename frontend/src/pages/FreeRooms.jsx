@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import StatePanel from '../components/StatePanel'
 import { isDayOutside, useFreeRooms } from '../features/freeRooms/data'
@@ -91,6 +91,7 @@ function FreeRoomsFilters({
   selectedBuilding,
   onBuildingChange,
 }) {
+  const options = useMemo(() => dayOptions(frame.today, frame.last_day), [frame.today, frame.last_day])
   return (
     <>
       <h1 className="free-rooms__school h3">{frame.school_name}</h1>
@@ -104,7 +105,7 @@ function FreeRoomsFilters({
             value={day}
             onChange={(event) => onDayChange(event.target.value)}
           >
-            {dayOptions(frame.today, frame.last_day).map((option) => (
+            {options.map((option) => (
               <option key={option.value} value={option.value}>{option.label}</option>
             ))}
           </select>

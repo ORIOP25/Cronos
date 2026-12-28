@@ -53,7 +53,7 @@ npm run verify:critical:fast
 npm run audit:production
 ```
 
-`npm run build` runs `vite build` and `node scripts/build-marketing-pages.mjs`.
+`npm run build` runs `vite build`, `node scripts/build-marketing-pages.mjs`, and `node scripts/write-build-revision.mjs`.
 `npm run verify` runs lint, both Knip checks, the legal contract check, the marketing build test, the root script tests, the edge worker test, the marketing asset check, coverage, and the build.
 
 ## Public Marketing Site

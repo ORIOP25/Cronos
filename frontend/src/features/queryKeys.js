@@ -1,6 +1,10 @@
 export const EPHEMERAL_GC_TIME = 60_000
 export const HEAVY_GC_TIME = 120_000
 
+export const DYNAMIC_OPTS = {
+  staleTime: 5 * 60 * 1000,
+}
+
 // Public link keys can carry the previous organization at index 1 and must survive a switch.
 const SHARED_PUBLIC_ROOTS = new Set(['public-timetable', 'public-free-rooms'])
 

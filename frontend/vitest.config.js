@@ -34,7 +34,6 @@ const nodeTestFiles = [
   'src/test/tutorialApiAdapter.test.js',
   'src/test/tutorialEngine.test.js',
   'src/test/vitePreloadRecovery.test.js',
-  'src/test/weekSubmission.test.js',
 ]
 
 const supportFiles = [

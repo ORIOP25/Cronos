@@ -1,3 +1,5 @@
+import { publicIdentity } from './publicIdentity'
+
 export const navigationItems = [
   { id: 'home', label: 'Início', path: '/' },
   { id: 'advantages', label: 'Vantagens', path: '/vantagens' },
@@ -10,4 +12,3 @@ export const navigationItems = [
 export const contactDetails = [
   { id: 'email', label: 'Email', value: publicIdentity.email, href: `mailto:${publicIdentity.email}` },
 ]
-import { publicIdentity } from './publicIdentity'

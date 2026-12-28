@@ -18,7 +18,7 @@ function createScenarioRuntime(initialScenario) {
 }
 
 export function TutorialApiBoundary({ stepId, readOnly = false, scenario, children }) {
-  const queryClient = useMemo(() => createQueryClient('tutorial-demo'), [])
+  const queryClient = useMemo(() => createQueryClient(), [])
   const runtime = useMemo(() => {
     const runtimeValue = createScenarioRuntime(scenario)
     return {

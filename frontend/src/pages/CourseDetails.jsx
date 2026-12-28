@@ -35,7 +35,7 @@ import { useTeachers } from '../features/members/data'
 // ==========================================
 //  HELPER: Linha de turma (grade_level agrupado)
 // ==========================================
-const ClassRow = ({ cls, onNavigate, onEdit, onDelete, bulk, navigationDisabled = false, canEdit = true, canDelete = true }) => {
+const ClassRow = ({ cls, onNavigate, onEdit, onDelete, bulk, selectedIds, navigationDisabled = false, canEdit = true, canDelete = true }) => {
   const yearLabel = `${cls.start_year}/${cls.end_year}`
   const handleRowClick = (event) => {
     if (navigationDisabled || event.target.closest('button, a, input, label')) return
@@ -44,12 +44,12 @@ const ClassRow = ({ cls, onNavigate, onEdit, onDelete, bulk, navigationDisabled 
 
   return (
     <div
-      className={`compact-row d-flex justify-content-between align-items-center gap-3 flex-wrap${bulk.selected.includes(cls.id) ? ' bulk-selected' : ''}`}
+      className={`compact-row d-flex justify-content-between align-items-center gap-3 flex-wrap${selectedIds.has(cls.id) ? ' bulk-selected' : ''}`}
       onClick={handleRowClick}
       style={navigationDisabled ? undefined : { cursor: 'pointer' }}
     >
           <div className="d-flex align-items-center gap-2 bulk-record-label">
-          {canDelete && <BulkSelectionCheckbox label={`Selecionar ${cls.name}`} checked={bulk.selected.includes(cls.id)} onChange={() => bulk.toggle(cls.id)} disabled={bulk.pending} />}
+          {canDelete && <BulkSelectionCheckbox label={`Selecionar ${cls.name}`} checked={selectedIds.has(cls.id)} onChange={() => bulk.toggle(cls.id)} disabled={bulk.pending} />}
           <div>
             <button
               type="button"
@@ -111,6 +111,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
   const deleteCourseClass = useDeleteCourseClass()
   const attemptScope = useAttemptScope()
   const bulk = useBulkRemoval(canDelete ? (course?.classes || []) : [], (classId) => deleteCourseClass.mutateAsync({ courseId, classId }))
+  const selectedClassIds = useMemo(() => new Set(bulk.selected), [bulk.selected])
 
   // --- STATE: Edição do header ---
   const [editingHeader, setEditingHeader] = useState(false)
@@ -473,6 +474,7 @@ const CourseDetails = ({ courseIdOverride, readOnly = false, allowedActions, nav
                             key={cls.id}
                             cls={cls}
                             bulk={bulk}
+                            selectedIds={selectedClassIds}
                             onNavigate={handleClassClick}
                             onEdit={handleOpenEditClass}
                             onDelete={handleDeleteClass}
