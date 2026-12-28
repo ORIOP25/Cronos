@@ -58,15 +58,20 @@ import {
 import {
   useApproveDraft,
   useCancelScheduleTask,
+  useCreateLesson,
   useCurrentDraftSummary,
   useDeadlineAuthorizations,
   useGrantDeadlineAuthorizations,
+  useLessonPlaces,
+  useMoveLesson,
   useRejectDraft,
+  useRemoveLesson,
   useRevokeDeadlineAuthorization,
   useScheduleDiff,
   useSchedulerStatus,
   useScheduleTaskStatus,
   useTeacherScheduleHorizon,
+  useUndoLessonEdit,
   useWeekSchedule,
 } from '../features/scheduling/data'
 import { useProgression } from '../features/progression/data'
@@ -1324,5 +1329,104 @@ describe('vertical feature data hooks', () => {
     const revoke = renderHook(() => useRevokeDeadlineAuthorization(), { wrapper })
     await act(() => revoke.result.current.mutateAsync(10))
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['progression', 'org-a'] })
+  })
+
+  it('does not keep the previous week of places while the new week loads', async () => {
+    let resolveNext
+    const oldWeek = { lesson: { lesson_id: 11 }, lock: null, places: [{ date: '2026-09-16' }] }
+    const newWeek = { lesson: { lesson_id: 11 }, lock: null, places: [{ date: '2026-09-23' }] }
+    apiClient.get
+      .mockResolvedValueOnce(oldWeek)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveNext = resolve }))
+    const { wrapper } = createHarness()
+    const read = renderHook(({ weekStart }) => useLessonPlaces(11, weekStart), {
+      wrapper,
+      initialProps: { weekStart: '2026-09-14' },
+    })
+
+    await waitFor(() => expect(read.result.current.data).toEqual(oldWeek))
+    expect(apiClient.get).toHaveBeenLastCalledWith('/lesson-edits/places', {
+      params: { lesson_id: 11, week_start: '2026-09-14' },
+    })
+
+    read.rerender({ weekStart: '2026-09-21' })
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(2))
+    expect(read.result.current.data).toBeUndefined()
+    expect(read.result.current.isPending).toBe(true)
+
+    await act(async () => { resolveNext(newWeek) })
+    await waitFor(() => expect(read.result.current.data).toEqual(newWeek))
+  })
+
+  it('refreshes every lesson-edit query after moving a lesson', async () => {
+    const lessonEditRoots = [
+      'weekSchedule',
+      'lesson-places',
+      'lesson-edits',
+      'scheduler-status',
+      'scheduler-current-draft',
+      'schedule-diff',
+    ]
+    const keys = lessonEditRoots.map((root) => [root, 'org-a'])
+    const { queryClient, wrapper } = createHarness()
+    keys.forEach((key) => queryClient.setQueryData(key, []))
+    apiClient.post.mockResolvedValueOnce({ edit_id: 1, lesson: null, notices: [] })
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const mutation = renderHook(() => useMoveLesson(), { wrapper })
+    const payload = {
+      lesson_id: 11,
+      shown_starts_at: '2026-09-15T07:30:00+00:00',
+      shown_room_id: 4,
+      date: '2026-09-16',
+      start_time: '10:30:00',
+      end_time: '11:30:00',
+      room_id: 7,
+    }
+
+    await act(() => mutation.result.current.mutateAsync(payload))
+
+    expect(apiClient.post).toHaveBeenCalledWith('/lesson-edits/move', payload)
+    const invalidated = invalidate.mock.calls.map(([options]) => options.queryKey)
+    for (const key of keys) {
+      expect(invalidated).toContainEqual(key)
+      expect(queryClient.getQueryState(key).isInvalidated).toBe(true)
+    }
+  })
+
+  it('refreshes every lesson-edit query when a lesson edit fails with a stale state', async () => {
+    const lessonEditRoots = [
+      'weekSchedule',
+      'lesson-places',
+      'lesson-edits',
+      'scheduler-status',
+      'scheduler-current-draft',
+      'schedule-diff',
+    ]
+    const cases = [
+      ['move', () => useMoveLesson(), { lesson_id: 11 }],
+      ['create', () => useCreateLesson(), { assignment_id: 21 }],
+      ['remove', () => useRemoveLesson(), { lesson_id: 11 }],
+      ['undo', () => useUndoLessonEdit(), 7],
+    ]
+
+    for (const code of ['lesson_changed', 'lesson_edit_refused']) {
+      for (const [name, hook, variables] of cases) {
+        const { queryClient, wrapper } = createHarness()
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+        apiClient.post.mockRejectedValueOnce({
+          response: { status: 409, data: { detail: { code, message: 'Conflito.' } } },
+        })
+        const mutation = renderHook(hook, { wrapper })
+
+        await act(async () => {
+          await expect(mutation.result.current.mutateAsync(variables)).rejects.toBeDefined()
+        })
+
+        const keys = invalidate.mock.calls.map(([options]) => options.queryKey)
+        for (const root of lessonEditRoots) {
+          expect(keys, `${name}: ${code}: ${root}`).toContainEqual([root, 'org-a'])
+        }
+      }
+    }
   })
 })

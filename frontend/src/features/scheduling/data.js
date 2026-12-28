@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useApiClient } from '../../ApiClientContext'
 import { invalidatePreparationQueries } from '../readiness/data'
 import { invalidateOrgQueries, orgQueryKey } from '../queryKeys'
+import { getApiErrorCode } from '../../utils/apiErrors'
 import { useOrganization, useAuth } from '@clerk/react'
 
 const DYNAMIC_OPTS = {
@@ -221,11 +222,10 @@ export const useLessonPlaces = (lessonId, weekStart) => {
     }),
     enabled: Boolean(orgId) && Boolean(lessonId) && Boolean(weekStart),
     staleTime: 0,
-    placeholderData: (previousData) => previousData,
   })
 }
 
-const lessonEditQueries = [
+export const lessonEditQueries = [
   'weekSchedule',
   'lesson-places',
   'lesson-edits',
@@ -234,9 +234,19 @@ const lessonEditQueries = [
   'schedule-diff',
 ]
 
+const STALE_LESSON_EDIT_ERRORS = new Set(['lesson_changed', 'lesson_edit_refused'])
+
 function invalidateLessonEditQueries(queryClient, orgId) {
   void invalidateOrgQueries(queryClient, orgId, lessonEditQueries)
   void invalidatePreparationQueries(queryClient, orgId)
+}
+
+function staleLessonEditOnError(queryClient, orgId) {
+  return (error) => {
+    if (STALE_LESSON_EDIT_ERRORS.has(getApiErrorCode(error))) {
+      invalidateLessonEditQueries(queryClient, orgId)
+    }
+  }
 }
 
 /**
@@ -252,6 +262,7 @@ export const useMoveLesson = () => {
     onSuccess: () => {
       invalidateLessonEditQueries(queryClient, orgId)
     },
+    onError: staleLessonEditOnError(queryClient, orgId),
   })
 }
 
@@ -284,6 +295,7 @@ export const useCreateLesson = () => {
     onSuccess: () => {
       invalidateLessonEditQueries(queryClient, orgId)
     },
+    onError: staleLessonEditOnError(queryClient, orgId),
   })
 }
 
@@ -300,6 +312,7 @@ export const useRemoveLesson = () => {
     onSuccess: () => {
       invalidateLessonEditQueries(queryClient, orgId)
     },
+    onError: staleLessonEditOnError(queryClient, orgId),
   })
 }
 
@@ -316,6 +329,7 @@ export const useUndoLessonEdit = () => {
     onSuccess: () => {
       invalidateLessonEditQueries(queryClient, orgId)
     },
+    onError: staleLessonEditOnError(queryClient, orgId),
   })
 }
 
