@@ -40,7 +40,7 @@ const RULE_CAUSE_ADVICE = {
   SHORT_DAY: ` para não ficar com um dia curto. Reveja os mínimos ${CLASS_HOURS_PLACE}.`,
   CLASS_LUNCH: `. Reveja os turnos de almoço ${CLASS_HOURS_PLACE}.`,
 }
-const EXCEPTION_LABELS = { SHORT_DAY: 'Dia curto' }
+const EXCEPTION_LABELS = { SHORT_DAY: 'Dia curto', SWAP_GAP: 'Furo aberto por uma troca de dia' }
 
 const pastLessonsWithoutCreditLabel = (count) => (count === 1
   ? 'Uma aula passada sem registo ficou no histórico e não conta horas.'

@@ -14,6 +14,7 @@ from app.scheduler.domain.candidate_validation import (
     block_day,
     local_interval,
 )
+from app.scheduler.domain.class_day_gaps import class_day_gap_minutes
 from app.scheduler.domain.pins import pin_shortfalls
 from app.scheduler.domain.teacher_limits import TeacherWeeks
 
@@ -133,12 +134,35 @@ def _open(snapshot: PlanningSnapshot, day: date, today: date) -> bool:
 def schedule_exceptions(
     snapshot: PlanningSnapshot, candidate: CandidateSchedule
 ) -> tuple[ScheduleException, ...]:
-    """Accepted short days (W12) and shorter blocks than requested, by class and date."""
+    """Accepted short days (W12), shorter blocks than requested and gaps of a day swap (W18)."""
     short_days = (
         ScheduleException("SHORT_DAY", class_id, day, minutes)
         for class_id, day, minutes in accepted_short_days(snapshot, candidate)
     )
-    return (*short_days, *_short_blocks(snapshot, candidate))
+    return (
+        *short_days,
+        *_short_blocks(snapshot, candidate),
+        *_swap_gaps(snapshot, candidate),
+    )
+
+
+def _swap_gaps(snapshot: PlanningSnapshot, candidate: CandidateSchedule) -> list[ScheduleException]:
+    """The gap minutes that a day swap opened and the proposal still has."""
+    if not snapshot.swap_gaps:
+        return []
+    classes = {row.assignment_id: row.class_ids for row in snapshot.assignments}
+    on_day: dict[tuple[int, date], list] = defaultdict(list)
+    for lesson in candidate.lessons:
+        for class_id in classes[lesson.assignment_id]:
+            on_day[(class_id, lesson.period.school_date)].append(lesson.period)
+    found = []
+    for row in snapshot.swap_gaps:
+        periods = (*row.given, *on_day[(row.class_id, row.day)])
+        left = class_day_gap_minutes(snapshot, row.class_id, row.day, periods) - row.before
+        # What the rest of the generation opened is not of the swap.
+        if (minutes := min(left, row.opened)) > 0:
+            found.append(ScheduleException("SWAP_GAP", row.class_id, row.day, minutes))
+    return found
 
 
 def _short_blocks(

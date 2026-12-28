@@ -109,7 +109,7 @@ Os caminhos `infrastructure/` e `domain/` são relativos a `backend/app/schedule
 
 Confirmado com medição: muda-se a versão ativa no lugar. Copiar a versão inteira demora 16 s no ano real de 36 turmas (0,14 s no lugar) por cada edição e cresce a base de dados de cada vez.
 O antes e o depois ficam em `scheduler_state_version_events`, que já é só de acréscimo. Uma aula removida sai da tabela, porque a maioria dos leitores não filtra aulas retiradas.
-A migração `0026` dá à aplicação só as permissões de que precisa: mudar a data, as horas e a sala, e apagar.
+A migração `0027` dá à aplicação só as permissões de que precisa: mudar a data, as horas e a sala, e apagar.
 Bloqueia-se primeiro o estado do ano letivo, depois a versão e as aulas, pela ordem que o motor já usa.
 
 ## Data or Request Flow

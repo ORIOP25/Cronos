@@ -8,12 +8,13 @@ window stays closed to everything else.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from types import MappingProxyType
 
 from .calendar import Period
-from .candidate import Assignment, PlanningSnapshot, ScheduledLesson
+from .candidate import Assignment, PlanningSnapshot, ScheduledLesson, SwapGap
 from .candidate_validation import (
     ValidationViolationCode,
     concentration_pairs,
@@ -21,6 +22,7 @@ from .candidate_validation import (
     lesson_violations,
 )
 from .capacity import rooms_for
+from .class_day_gaps import class_day_gap_minutes
 from .group_slots import plan_groups
 from .role_capacity import iso_week_of
 from .rule_primitives import GroupLesson
@@ -35,6 +37,14 @@ _IGNORED = frozenset(
 # ponytail: a day holds about ten lessons. The cap bounds a search in which the day
 # rules or the clashes refuse most combinations; the best set found by then moves.
 _MAXIMUM_STEPS = 2_000
+# ponytail: the search for fewer gaps never repeats an occupation of the day, so the cap
+# is rarely reached. Two swaps into one day close their gaps one after the other.
+_MAXIMUM_GAP_STEPS = 6_000
+
+#: The lessons of a class on a date that the plan no longer holds: given, or logged.
+ClassHours = Mapping[tuple[int, date], Sequence[Period]]
+_NO_HOURS: ClassHours = MappingProxyType({})
+_Accepts = Callable[[list[ScheduledLesson]], bool]
 
 
 @dataclass(frozen=True)
@@ -51,24 +61,92 @@ def relocate_swapped_lessons(
     swaps: Iterable[DaySwap],
     periods: Sequence[Period],
     group_lessons: Sequence[GroupLesson] = (),
+    given: ClassHours = _NO_HOURS,
 ) -> dict[int, ScheduledLesson]:
     """``lesson_id -> lesson on the new date``, for the lessons that have a place there.
 
     ``published`` holds the lessons that are still to be planned and ``staying``
     those the configuration keeps where they are. As many lessons as possible
-    move, at their own start time when free. A move never breaks a rule that the
+    move, in the free hours that leave the class days with the fewest gaps, and at
+    their own start time among equals. A move never breaks a rule that the
     published timetable respected. A protected lesson of a student group keeps its
-    time: ``group_lessons`` are the published ones.
+    time: ``group_lessons`` are the published ones. ``given`` only counts for the gaps.
     """
     snapshot = plan_groups(snapshot, (), tuple(periods), published=group_lessons)
-    timetable = _Timetable(snapshot, published, staying, swaps, periods)
+    timetable = _Timetable(snapshot, published, staying, swaps, periods, given)
     # A unit waits for its predecessors, which a later swap may move: go again.
     moved = True
     while moved:
         moved = False
         for swap in timetable.swaps:
             moved = timetable.apply(swap) or moved
+    # Every lesson that can move has its place: only now look at the gaps (W18), so that a
+    # swap never takes the one hour that another swap needs.
+    for swap in timetable.swaps:
+        timetable.close_gaps(swap)
     return timetable.moves
+
+
+def swap_gaps(
+    snapshot: PlanningSnapshot,
+    published: Sequence[ScheduledLesson],
+    staying: Sequence[ScheduledLesson],
+    arranged: Sequence[ScheduledLesson],
+    swaps: Sequence[DaySwap],
+    periods: Sequence[Period],
+    group_lessons: Sequence[GroupLesson] = (),
+    given: ClassHours = _NO_HOURS,
+    evicted: Set[int] = frozenset(),
+) -> tuple[SwapGap, ...]:
+    """The class days, on both dates of each swap, where the swap opened a gap.
+
+    ``arranged`` are the lessons once the swaps are applied. ``evicted`` are the lessons
+    of the new date that leave because the teacher takes the hours of the old weekday.
+    A lesson that left for another reason leaves the day before and after: the swap did
+    not open its hour.
+    """
+    snapshot = plan_groups(snapshot, (), tuple(periods), published=group_lessons)
+    assignments = {row.assignment_id: row for row in snapshot.assignments}
+    swapped = set(evicted)
+    touched = {
+        (class_id, lesson.period.school_date)
+        for lesson in published
+        if lesson.lesson_id in evicted
+        for class_id in assignments[lesson.assignment_id].class_ids
+    }
+    for swap in swaps:
+        for lesson in published:
+            assignment = assignments[lesson.assignment_id]
+            if _removed_by(snapshot, swap, lesson, assignment):
+                swapped.add(lesson.lesson_id)
+                touched.update(
+                    (class_id, day)
+                    for class_id in assignment.class_ids
+                    for day in (swap.source.school_date, swap.target)
+                )
+    kept = {row.lesson_id for row in staying} | swapped
+    before = _class_days([row for row in published if row.lesson_id in kept], assignments)
+    after = _class_days(arranged, assignments)
+    found = []
+    for key in sorted(touched):
+        own = tuple(given.get(key, ()))
+        old, new = (
+            class_day_gap_minutes(snapshot, *key, [*own, *rows.get(key, ())])
+            for rows in (before, after)
+        )
+        if new > old:
+            found.append(SwapGap(*key, before=old, opened=new - old, given=own))
+    return tuple(found)
+
+
+def _class_days(
+    lessons: Iterable[ScheduledLesson], assignments: Mapping[int, Assignment]
+) -> dict[tuple[int, date], list[Period]]:
+    days: dict[tuple[int, date], list[Period]] = defaultdict(list)
+    for lesson in lessons:
+        for class_id in assignments[lesson.assignment_id].class_ids:
+            days[(class_id, lesson.period.school_date)].append(lesson.period)
+    return days
 
 
 class _Timetable:
@@ -81,8 +159,10 @@ class _Timetable:
         staying: Sequence[ScheduledLesson],
         swaps: Iterable[DaySwap],
         periods: Sequence[Period],
+        given: ClassHours = _NO_HOURS,
     ) -> None:
         self.snapshot = snapshot
+        self.given = given
         self.assignments = {row.assignment_id: row for row in snapshot.assignments}
         self.swaps = sorted(
             swaps, key=lambda row: (row.target, row.source.start_utc, row.teacher_id)
@@ -125,40 +205,58 @@ class _Timetable:
 
     def apply(self, swap: DaySwap) -> bool:
         """Move what has a place on the new date; say whether anything moved."""
-        movers = sorted(
-            (
-                row
-                for row in self.removed[swap]
-                # A shrunk curriculum releases lessons; none may enter the window first.
-                if row.lesson_id not in self.moves and self._missing(row.assignment_id) >= 0
-            ),
-            key=lambda row: (row.period.start_utc, row.lesson_id),
-        )
+        movers = [row for row in self._movers(swap) if row.lesson_id not in self.moves]
         if not movers:
             return False
+        options = self._places(movers, swap.target)
+        found = self._best(movers, options, swap.target) if any(options) else []
+        self._place(found, swap.target)
+        return bool(found)
+
+    def close_gaps(self, swap: DaySwap) -> None:
+        """As many lessons of the swap, in the hours that open the fewest gaps."""
+        movers = self._movers(swap)
+        placed = [self.moves[row.lesson_id] for row in movers if row.lesson_id in self.moves]
+        if not placed:
+            return
+        for lesson in placed:
+            del self.staying_on[swap.target][lesson.lesson_id]
+        options = self._places(movers, swap.target)
+        found = self._fewest_gaps(movers, options, swap.target, placed)
+        self._place(found, swap.target)
+        for left in {row.lesson_id for row in placed} - {row.lesson_id for row in found}:
+            lesson = self.original[left]
+            self.of_assignment[lesson.assignment_id][left] = lesson
+            del self.moves[left]
+            self.pending.add(left)
+
+    def _movers(self, swap: DaySwap) -> list[ScheduledLesson]:
+        # A shrunk curriculum releases lessons; none may enter the window first.
+        rows = [row for row in self.removed[swap] if self._missing(row.assignment_id) >= 0]
+        return sorted(rows, key=lambda row: (row.period.start_utc, row.lesson_id))
+
+    def _places(
+        self, movers: Sequence[ScheduledLesson], target: date
+    ) -> list[list[ScheduledLesson]]:
+        """The free hours of the new date for each lesson."""
         mover_ids = {row.lesson_id for row in movers}
-        on_target = list(self.staying_on[swap.target].values())
+        on_target = list(self.staying_on[target].values())
         wanted = {row.period.start_local for row in movers}
-        options = [
+        return [
             []
-            if self._blocked(lesson, mover_ids, swap.target)
+            if self._blocked(lesson, mover_ids, target)
             else _options(
-                self.snapshot,
-                lesson,
-                self.assignments,
-                on_target,
-                self.periods[swap.target],
-                wanted,
+                self.snapshot, lesson, self.assignments, on_target, self.periods[target], wanted
             )
             for lesson in movers
         ]
-        found = self._best(movers, options, swap.target) if any(options) else {}
-        for lesson_id, lesson in found.items():
-            self.staying_on[swap.target][lesson_id] = lesson
-            self.of_assignment[lesson.assignment_id][lesson_id] = lesson
-            self.moves[lesson_id] = lesson
-            self.pending.discard(lesson_id)
-        return bool(found)
+
+    def _place(self, lessons: Iterable[ScheduledLesson], target: date) -> None:
+        for lesson in lessons:
+            self.staying_on[target][lesson.lesson_id] = lesson
+            self.of_assignment[lesson.assignment_id][lesson.lesson_id] = lesson
+            self.moves[lesson.lesson_id] = lesson
+            self.pending.discard(lesson.lesson_id)
 
     def _missing(self, assignment_id: int) -> int:
         """The minutes that no published lesson gives yet; negative when they give too many."""
@@ -203,8 +301,62 @@ class _Timetable:
         movers: Sequence[ScheduledLesson],
         options: Sequence[Sequence[ScheduledLesson]],
         target: date,
-    ) -> dict[int, ScheduledLesson]:
+    ) -> list[ScheduledLesson]:
         """The largest set of options found that no rule refuses."""
+        week = iso_week_of(target)
+        in_week = [row for row in movers if iso_week_of(row.period.school_date) == week]
+        allowed, in_order = self._judges(movers, target, in_week)
+
+        def one_by_one(accepts: _Accepts) -> list[ScheduledLesson]:
+            placed: list[ScheduledLesson] = []
+            refused: list[ScheduledLesson] = []
+            for index, lesson in enumerate(movers):
+                options_left = self._choices(lesson, options[index], placed, refused)
+                option = next((row for row in options_left if accepts([*placed, row])), None)
+                if option is None:
+                    refused.append(lesson)
+                else:
+                    placed.append(option)
+            return placed
+
+        # One by one first, so that a lesson that no rule accepts never holds the others.
+        best = one_by_one(allowed)
+        # Some day rules, such as the minimum presence, only accept several lessons together.
+        together = one_by_one(in_order)
+        if len(together) > len(best) and allowed(together):
+            best = together
+
+        # Then look for a larger set.
+        possible = [sum(map(bool, options[index:])) for index in range(len(movers) + 1)]
+        steps = 0
+
+        def search(index: int, chosen: list[ScheduledLesson], left: list[ScheduledLesson]) -> None:
+            nonlocal best, steps
+            if len(chosen) + possible[index] <= len(best) or steps >= _MAXIMUM_STEPS:
+                return
+            steps += 1
+            if index == len(movers):
+                if allowed(chosen):
+                    best = chosen
+                return
+            for option in self._choices(movers[index], options[index], chosen, left):
+                search(index + 1, [*chosen, option], left)
+            search(index + 1, chosen, [*left, movers[index]])
+
+        search(0, [], [])
+
+        return best
+
+    def _judges(
+        self,
+        movers: Sequence[ScheduledLesson],
+        target: date,
+        reference: Sequence[ScheduledLesson],
+    ) -> tuple[_Accepts, _Accepts]:
+        """Does a set of moved lessons break a rule that ``reference`` respects, and the order?
+
+        The second function only looks at the order of the units and of the lessons.
+        """
         teachers = {_teacher(row, self.assignments[row.assignment_id]) for row in movers}
         classes = {
             class_id for row in movers for class_id in self.assignments[row.assignment_id].class_ids
@@ -228,10 +380,7 @@ class _Timetable:
             or classes.intersection(self.assignments[row.assignment_id].class_ids)
             or (row.period.school_date == target and row.assignment_id in limit_members)
         ]
-        published = current + [
-            row for row in movers if iso_week_of(row.period.school_date) == iso_week_of(target)
-        ]
-        accepted = day_rule_breaches(self.snapshot, published, target)
+        accepted = day_rule_breaches(self.snapshot, [*current, *reference], target)
         tied = {row.assignment_id for row in movers}
         tied.update(
             other
@@ -262,57 +411,110 @@ class _Timetable:
             breaches = day_rule_breaches(self.snapshot, current + chosen, target)
             return not breaches - accepted and in_order(chosen)
 
-        def choices(
-            index: int, chosen: list[ScheduledLesson], left: list[ScheduledLesson]
-        ) -> list[ScheduledLesson]:
-            # ``movers`` is chronological: what a lesson waits for was decided before it.
-            if any(self._waits_for(movers[index], row) for row in left):
-                return []
-            # The movers share one teacher, so two of them never share a time.
-            return [
-                option
-                for option in options[index]
-                if not any(option.period.overlaps(row.period) for row in chosen)
+        return allowed, in_order
+
+    def _choices(
+        self,
+        lesson: ScheduledLesson,
+        options: Sequence[ScheduledLesson],
+        chosen: Sequence[ScheduledLesson],
+        left: Sequence[ScheduledLesson],
+    ) -> list[ScheduledLesson]:
+        # The movers are chronological: what a lesson waits for was decided before it.
+        if any(self._waits_for(lesson, row) for row in left):
+            return []
+        # The movers share one teacher, so two of them never share a time.
+        return [
+            option
+            for option in options
+            if not any(option.period.overlaps(row.period) for row in chosen)
+        ]
+
+    def _fewest_gaps(
+        self,
+        movers: Sequence[ScheduledLesson],
+        options: Sequence[Sequence[ScheduledLesson]],
+        target: date,
+        placed: Sequence[ScheduledLesson],
+    ) -> list[ScheduledLesson]:
+        """As many lessons as ``placed``, with the fewest gaps and no other rule broken."""
+        allowed, _ = self._judges(movers, target, placed)
+        mover_ids = {row.lesson_id for row in movers}
+        classes = {
+            class_id for row in movers for class_id in self.assignments[row.assignment_id].class_ids
+        }
+        # A lesson that another swap moved may wait for one of these: that one stays placed.
+        others = [self.original[key] for key in self.moves if key not in mover_ids]
+        needed = {
+            row.lesson_id for row in movers if any(self._waits_for(other, row) for other in others)
+        }
+        class_day = {
+            class_id: [
+                *self.given.get((class_id, target), ()),
+                *(
+                    row.period
+                    for row in self.staying_on[target].values()
+                    if class_id in self.assignments[row.assignment_id].class_ids
+                ),
             ]
+            for class_id in classes
+        }
 
-        def one_by_one(accepts: Callable[[list[ScheduledLesson]], bool]) -> list[ScheduledLesson]:
-            placed: list[ScheduledLesson] = []
-            refused: list[ScheduledLesson] = []
-            for index, lesson in enumerate(movers):
-                options_left = choices(index, placed, refused)
-                option = next((row for row in options_left if accepts([*placed, row])), None)
-                if option is None:
-                    refused.append(lesson)
-                else:
-                    placed.append(option)
-            return placed
+        def gaps(chosen: list[ScheduledLesson]) -> int:
+            """The gap minutes of the classes on the new date (W18)."""
+            return sum(
+                class_day_gap_minutes(
+                    self.snapshot,
+                    class_id,
+                    target,
+                    [
+                        *periods,
+                        *(
+                            row.period
+                            for row in chosen
+                            if class_id in self.assignments[row.assignment_id].class_ids
+                        ),
+                    ],
+                )
+                for class_id, periods in class_day.items()
+            )
 
-        # One by one first, so that a lesson that no rule accepts never holds the others.
-        best = one_by_one(allowed)
-        # Some day rules, such as the minimum presence, only accept several lessons together.
-        together = one_by_one(in_order)
-        if len(together) > len(best) and allowed(together):
-            best = together
-
-        # Then look for a larger set.
-        possible = [sum(map(bool, options[index:])) for index in range(len(movers) + 1)]
+        best = list(placed)
+        fewest = gaps(best)
         steps = 0
+        seen: set[tuple] = set()
+        possible = [sum(map(bool, options[index:])) for index in range(len(movers) + 1)]
 
         def search(index: int, chosen: list[ScheduledLesson], left: list[ScheduledLesson]) -> None:
-            nonlocal best, steps
-            if len(chosen) + possible[index] <= len(best) or steps >= _MAXIMUM_STEPS:
+            nonlocal best, fewest, steps
+            # Two lessons of one assignment are alike, except a partial one.
+            state = (
+                index,
+                frozenset((row.period, row.assignment_id, row.credit_minutes) for row in chosen),
+                frozenset((row.assignment_id, row.credit_minutes) for row in left),
+            )
+            if (
+                fewest == 0
+                or len(chosen) + possible[index] < len(placed)
+                or steps >= _MAXIMUM_GAP_STEPS
+                or state in seen
+            ):
                 return
+            seen.add(state)
             steps += 1
             if index == len(movers):
-                if allowed(chosen):
-                    best = chosen
+                found = gaps(chosen)
+                if found < fewest and allowed(chosen):
+                    best, fewest = chosen, found
                 return
-            for option in choices(index, chosen, left):
+            lesson = movers[index]
+            for option in self._choices(lesson, options[index], chosen, left):
                 search(index + 1, [*chosen, option], left)
-            search(index + 1, chosen, [*left, movers[index]])
+            if lesson.lesson_id not in needed:
+                search(index + 1, chosen, [*left, lesson])
 
         search(0, [], [])
-        return {row.lesson_id: row for row in best}
+        return best
 
 
 def _teacher(lesson: ScheduledLesson, assignment: Assignment) -> int:

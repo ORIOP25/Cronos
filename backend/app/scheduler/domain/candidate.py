@@ -127,6 +127,20 @@ class HomeRoom:
 
 
 @dataclass(frozen=True)
+class SwapGap:
+    """The gap minutes of one class day before a day swap, and how many the swap opened.
+
+    ``given`` are the lessons of the class that day that the plan no longer holds.
+    """
+
+    class_id: int
+    day: date
+    before: int
+    opened: int
+    given: tuple[Period, ...] = ()
+
+
+@dataclass(frozen=True)
 class TeacherPresenceRule:
     """Optional school-defined presence rule for one teacher (D01, D03, D05, D06).
 
@@ -972,6 +986,8 @@ class PlanningSnapshot:
     # Published lessons that a day swap moved, as they were (W27). Only the diff and
     # the comparison with the published timetable read them; never part of the digest.
     relocated_from: Mapping[int, ScheduledLesson] = field(default_factory=dict)
+    # Class days where a day swap opened a gap (W18). For the report only: not in the digest.
+    swap_gaps: tuple[SwapGap, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.strategy) is not SchedulingStrategy:
