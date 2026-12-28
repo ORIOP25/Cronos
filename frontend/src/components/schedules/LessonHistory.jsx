@@ -4,30 +4,15 @@ import { CButton } from '@coreui/react'
 import FeedbackBanner from '../FeedbackBanner'
 import FailureState from '../FailureState'
 import StatePanel from '../StatePanel'
-import { DAY_LABELS } from '../../constants'
 import { useLessonEdits, useUndoLessonEdit } from '../../features/scheduling/data'
-import { formatDateTime, normalizeTimeLabel } from '../../utils/formatUtils'
+import { formatDateTime, formatDayMonth, formatWeekday, normalizeTimeLabel } from '../../utils/formatUtils'
 import { lessonEditErrorMessage } from '../../utils/lessonEditLabels'
-
-function weekdayLower(dateStr) {
-  if (!dateStr) return ''
-  const date = new Date(`${dateStr}T12:00:00`)
-  if (Number.isNaN(date.getTime())) return ''
-  return DAY_LABELS[(date.getDay() + 6) % 7].toLowerCase()
-}
-
-function dayMonth(dateStr) {
-  if (!dateStr) return ''
-  const date = new Date(`${dateStr}T12:00:00`)
-  if (Number.isNaN(date.getTime())) return dateStr
-  return date.toLocaleDateString('pt-PT', { day: 'numeric', month: 'long' })
-}
 
 function prettySlot(lesson) {
   if (!lesson) return ''
   return [
-    weekdayLower(lesson.date),
-    dayMonth(lesson.date),
+    formatWeekday(lesson.date),
+    formatDayMonth(lesson.date),
     normalizeTimeLabel(lesson.start_time),
   ].filter(Boolean).join(', ')
 }

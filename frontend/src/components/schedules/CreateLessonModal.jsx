@@ -10,9 +10,8 @@ import {
 } from '@coreui/react'
 import FeedbackBanner from '../FeedbackBanner'
 import FailureState from '../FailureState'
-import { DAY_LABELS } from '../../constants'
 import { useClassOffers, useCreateLesson } from '../../features/scheduling/data'
-import { normalizeTimeLabel } from '../../utils/formatUtils'
+import { formatDayMonth, formatWeekday, normalizeTimeLabel } from '../../utils/formatUtils'
 import { getApiErrorPresentation } from '../../utils/apiErrors'
 import {
   lessonEditErrorMessage,
@@ -22,20 +21,6 @@ import {
 } from '../../utils/lessonEditLabels'
 
 const hoursFormatter = new Intl.NumberFormat('pt-PT', { maximumFractionDigits: 2 })
-
-function weekdayLower(dateStr) {
-  if (!dateStr) return ''
-  const date = new Date(`${dateStr}T12:00:00`)
-  if (Number.isNaN(date.getTime())) return ''
-  return DAY_LABELS[(date.getDay() + 6) % 7].toLowerCase()
-}
-
-function dayMonth(dateStr) {
-  if (!dateStr) return ''
-  const date = new Date(`${dateStr}T12:00:00`)
-  if (Number.isNaN(date.getTime())) return dateStr
-  return date.toLocaleDateString('pt-PT', { day: 'numeric', month: 'long' })
-}
 
 function timeInMinutes(value) {
   const [hours, minutes] = normalizeTimeLabel(value).split(':').map(Number)
@@ -77,8 +62,8 @@ const CreateLessonModal = ({
   const hourMinutes = timeInMinutes(endTime) - timeInMinutes(startTime)
   const subtitle = [
     className,
-    weekdayLower(date),
-    dayMonth(date),
+    formatWeekday(date),
+    formatDayMonth(date),
     normalizeTimeLabel(startTime),
   ].filter(Boolean).join(', ')
 

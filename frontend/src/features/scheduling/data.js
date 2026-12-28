@@ -225,9 +225,6 @@ export const useLessonPlaces = (lessonId, weekStart) => {
   })
 }
 
-/**
- * Mover uma aula publicada à mão.
- */
 const lessonEditQueries = [
   'weekSchedule',
   'lesson-places',
@@ -242,6 +239,9 @@ function invalidateLessonEditQueries(queryClient, orgId) {
   void invalidatePreparationQueries(queryClient, orgId)
 }
 
+/**
+ * Mover uma aula publicada à mão.
+ */
 export const useMoveLesson = () => {
   const apiClient = useApiClient()
   const queryClient = useQueryClient()

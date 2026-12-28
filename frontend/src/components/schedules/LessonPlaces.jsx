@@ -9,7 +9,7 @@ import FailureState from '../FailureState'
 import { DAY_LABELS } from '../../constants'
 import { useLessonPlaces, useMoveLesson, useWeekSchedule } from '../../features/scheduling/data'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
-import { formatDateShort, normalizeTimeLabel, toWeekMonday } from '../../utils/formatUtils'
+import { formatDateShort, formatWeekday, normalizeTimeLabel, toWeekMonday } from '../../utils/formatUtils'
 import { getApiErrorCode, getApiErrorPresentation } from '../../utils/apiErrors'
 import {
   lessonEditErrorMessage,
@@ -30,10 +30,6 @@ function weekdayName(dateStr) {
   return index < 0 ? '' : DAY_LABELS[index]
 }
 
-function weekdayLower(dateStr) {
-  return weekdayName(dateStr).toLowerCase()
-}
-
 function dayNumber(dateStr) {
   return typeof dateStr === 'string' ? dateStr.slice(8, 10) : ''
 }
@@ -52,7 +48,7 @@ const WIDE_SCREEN_QUERY = '(min-width: 768px)'
 
 function placeAccessibleName(place) {
   return [
-    `Mover para ${weekdayLower(place.date)} ${dayNumber(place.date)}`,
+    `Mover para ${formatWeekday(place.date)} ${dayNumber(place.date)}`,
     clockTime(place.start_time),
     place.room_name ?? '',
     ...(place.notices ?? []).map(noticeLabel),
@@ -62,15 +58,15 @@ function placeAccessibleName(place) {
 function moveSentence(lesson, chosen, weekStart) {
   const anotherWeek = Boolean(weekStart) && weekStart !== weekOf(lesson.date)
   const datePart = (date) => (anotherWeek ? ` ${formatDateShort(date)}` : '')
-  const source = `${weekdayLower(lesson.date)}${datePart(lesson.date)} ${clockTime(lesson.start_time)}`
-  const target = `${weekdayLower(chosen.date)}${datePart(chosen.date)} ${clockTime(chosen.start_time)}`
+  const source = `${formatWeekday(lesson.date)}${datePart(lesson.date)} ${clockTime(lesson.start_time)}`
+  const target = `${formatWeekday(chosen.date)}${datePart(chosen.date)} ${clockTime(chosen.start_time)}`
   const room = chosen.room_name ? `, ${chosen.room_name}` : ''
   return `${lesson.subject_name ?? ''}, ${source} passa para ${target}${room}`
 }
 
 function movedToast(chosen) {
   const room = chosen.room_name ? `, ${chosen.room_name}` : ''
-  return `Aula movida para ${weekdayLower(chosen.date)}, ${clockTime(chosen.start_time)}${room}.`
+  return `Aula movida para ${formatWeekday(chosen.date)}, ${clockTime(chosen.start_time)}${room}.`
 }
 
 const LessonPlaces = ({ lessonId, classId, initialWeekStart, onClose }) => {

@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import StatePanel from './StatePanel'
 import { DAY_LABELS } from '../constants'
-import { addDays, formatDate, formatDateShort, normalizeTimeLabel } from '../utils/formatUtils'
+import { addDays, formatDate, formatDateShort, formatWeekday, normalizeTimeLabel } from '../utils/formatUtils'
 import { getSubjectColor } from '../utils/subjectColors'
 import { buildWeekGridModel } from '../utils/weekGridModel'
 import { getLessonLogStatus } from '../utils/presentation'
@@ -71,16 +71,9 @@ function RoleEntries({ entries }) {
 const GROUP_LESSON_LABEL = 'Aula de grupo'
 const isGroupLesson = (slot) => slot?.block_source === 'group'
 
-function weekdayLower(dateStr) {
-  if (!dateStr) return ''
-  const date = new Date(`${dateStr}T12:00:00`)
-  if (Number.isNaN(date.getTime())) return ''
-  return DAY_LABELS[(date.getDay() + 6) % 7].toLowerCase()
-}
-
 const dayNumber = (dateStr) => (typeof dateStr === 'string' ? dateStr.slice(8, 10) : '')
 
-const createAriaLabel = (date, time) => `Criar aula, ${weekdayLower(date)} ${dayNumber(date)}, ${time}`
+const createAriaLabel = (date, time) => `Criar aula, ${formatWeekday(date)} ${dayNumber(date)}, ${time}`
 
 function isFutureHour(date, time) {
   if (!date || !time) return false
