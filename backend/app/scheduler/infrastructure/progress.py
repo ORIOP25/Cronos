@@ -1508,17 +1508,13 @@ async def load_credited_modules(
 
 async def load_manual_adjustments(
     db: AsyncSession, organization_id: int, school_year_id: int
-) -> dict[tuple[int, int, int], datetime]:
-    """When a person last set each module by hand, by class, subject and module.
+) -> dict[tuple[int, int], datetime]:
+    """When a person last set hours of each class and subject by hand.
 
-    All the teachers of the class subject count together: a module can change teacher
-    after the adjustment.
+    By subject, not by module: hours that do not fit in one module go to another. All
+    its teachers count together, because a module can change teacher afterwards.
     """
-    key = (
-        CurricularAssignment.class_id,
-        CurricularAssignment.subject_id,
-        CurricularExecutionCredit.module_id,
-    )
+    key = (CurricularAssignment.class_id, CurricularAssignment.subject_id)
     rows = await db.execute(
         select(*key, func.max(CurricularExecution.recorded_at))
         .select_from(CurricularExecution)
@@ -1527,11 +1523,6 @@ async def load_manual_adjustments(
             (CurricularAssignment.organization_id == CurricularExecution.organization_id)
             & (CurricularAssignment.id == CurricularExecution.assignment_id),
         )
-        .join(
-            CurricularExecutionCredit,
-            (CurricularExecutionCredit.organization_id == CurricularExecution.organization_id)
-            & (CurricularExecutionCredit.execution_id == CurricularExecution.id),
-        )
         .where(
             CurricularExecution.organization_id == organization_id,
             CurricularExecution.origin.startswith(MANUAL_ADJUST_PREFIX),
@@ -1539,10 +1530,7 @@ async def load_manual_adjustments(
         )
         .group_by(*key)
     )
-    return {
-        (class_id, subject_id, module_id): moment
-        for class_id, subject_id, module_id, moment in rows
-    }
+    return {(class_id, subject_id): moment for class_id, subject_id, moment in rows}
 
 
 async def store_requirements(

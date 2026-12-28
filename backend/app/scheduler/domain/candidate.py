@@ -264,28 +264,30 @@ def _validate_protected_chronology(
 def split_consumed_lessons(
     lessons: Sequence[ScheduledLesson],
     executed: Mapping[int, Mapping[int, int]],
-    adjusted_at: Mapping[int, Mapping[int, datetime]],
+    adjusted_at: Mapping[int, datetime],
 ) -> tuple[tuple[ScheduledLesson, ...], tuple[ScheduledLesson, ...]]:
     """Split past unlogged lessons into ``(consumed, active)`` against executed minutes.
 
-    Only hours that a person set by hand after the lesson (``adjusted_at``, by unit and
-    module) can stand for it. The other minutes belong to another lesson: to one with a
-    log, or to a substitution that is planned. A partially covered lesson stays active
-    so uncredited overflow and reprojection handle it cleanly.
+    Only hours that a person set by hand after the lesson (``adjusted_at``, by unit) can
+    stand for it. The other minutes belong to another lesson: to one with a log, or to a
+    substitution that is planned. A partially covered lesson stays active so uncredited
+    overflow and reprojection handle it cleanly.
 
-    ponytail: before an adjustment of its module, any executed minute covers a lesson.
-    Slices do not say which minutes came by hand.
+    ponytail: before an adjustment of its subject, any executed minute covers a lesson.
+    The ledger does not say which lesson the hours of an adjustment stand for.
     """
     consumed: list[ScheduledLesson] = []
     active: list[ScheduledLesson] = []
     for lesson in lessons:
         done = executed.get(lesson.assignment_id, {})
-        moments = adjusted_at.get(lesson.assignment_id, {})
-        covered = all(
-            (moment := moments.get(slice_.module_id)) is not None
+        moment = adjusted_at.get(lesson.assignment_id)
+        covered = (
+            moment is not None
             and lesson.period.start_utc <= moment
-            and slice_.offset_minutes + slice_.credit_minutes <= done.get(slice_.module_id, 0)
-            for slice_ in lesson.slices
+            and all(
+                slice_.offset_minutes + slice_.credit_minutes <= done.get(slice_.module_id, 0)
+                for slice_ in lesson.slices
+            )
         )
         (consumed if covered else active).append(lesson)
     return tuple(consumed), tuple(active)

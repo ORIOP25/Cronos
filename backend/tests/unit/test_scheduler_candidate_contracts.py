@@ -391,7 +391,7 @@ def test_a_past_lesson_of_a_module_the_assignment_no_longer_holds_is_history_wit
     )
 
 
-ADJUSTED = {1: {1: datetime(2026, 9, 30, tzinfo=UTC)}}
+ADJUSTED = {1: datetime(2026, 9, 30, tzinfo=UTC)}
 
 
 def test_split_consumed_lessons_keeps_partially_overlapped_lessons_active_without_error():
@@ -421,13 +421,13 @@ def test_split_consumed_lessons_does_not_over_advance_cursor_after_partial_overl
 
 def test_only_hours_set_by_hand_after_a_lesson_stand_for_it():
     lesson = _taught(1, 1, date(2026, 9, 14))
-    executed = {1: {1: 60, 2: 60}}
+    executed = {1: {1: 60}}
     after = lesson.period.start_utc
     before = after - timedelta(minutes=1)
 
-    for adjusted_at in ({}, {1: {1: before}}, {1: {2: after}}):
+    for adjusted_at in ({}, {1: before}, {2: after}):
         assert split_consumed_lessons([lesson], executed, adjusted_at) == ((), (lesson,))
-    assert split_consumed_lessons([lesson], executed, {1: {1: after}}) == ((lesson,), ())
+    assert split_consumed_lessons([lesson], executed, {1: after}) == ((lesson,), ())
 
 
 def test_split_uncredited_lessons_sends_partial_room_overflow_in_closed_assignment_to_uncredited():

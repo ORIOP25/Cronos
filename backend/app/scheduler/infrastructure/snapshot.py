@@ -199,8 +199,8 @@ class SnapshotBundle:
     # row back to a real assignment FK and links each sister to its own source.
     accounting_classes: Mapping[int, int] = field(default_factory=dict)
     base_lesson_classes: Mapping[int, Mapping[int, int]] = field(default_factory=dict)
-    # Last adjustment by hand, per unit and module. Outside the snapshot and the digest.
-    adjusted_at: Mapping[int, Mapping[int, datetime]] = field(default_factory=dict)
+    # Last adjustment by hand, per unit. Outside the snapshot and the digest.
+    adjusted_at: Mapping[int, datetime] = field(default_factory=dict)
     # One code per past lesson kept as history without credit. Outside the
     # snapshot, so the digest of a school without such lessons stays unchanged.
     warnings: tuple[str, ...] = ()
@@ -1104,20 +1104,18 @@ def _apply_operational_demand(
 
 
 def _unit_adjustments(
-    by_module: Mapping[tuple[int, int, int], datetime], units: Sequence[Assignment]
-) -> dict[int, dict[int, datetime]]:
-    """The last adjustment by hand per unit and module, in any class of the unit."""
-    result: dict[int, dict[int, datetime]] = {}
-    for unit in units if by_module else ():
-        for module in unit.modules:
-            moments = [
-                by_module[key]
-                for class_id in unit.class_ids
-                if (key := (class_id, unit.subject_id, module.module_id)) in by_module
-            ]
-            if moments:
-                result.setdefault(unit.assignment_id, {})[module.module_id] = max(moments)
-    return result
+    by_subject: Mapping[tuple[int, int], datetime], units: Sequence[Assignment]
+) -> dict[int, datetime]:
+    """The last adjustment by hand of each unit, in any of its classes."""
+    moments = {
+        unit.assignment_id: [
+            by_subject[class_id, unit.subject_id]
+            for class_id in unit.class_ids
+            if (class_id, unit.subject_id) in by_subject
+        ]
+        for unit in units
+    }
+    return {unit_id: max(rows) for unit_id, rows in moments.items() if rows}
 
 
 async def _load_grid_settings(
@@ -2675,7 +2673,7 @@ async def _load_baseline(
     protected_dates: frozenset[date],
     assignments: Mapping[int, Assignment] | None = None,
     executed: Mapping[int, Mapping[int, int]] | None = None,
-    adjusted_at: Mapping[int, Mapping[int, datetime]] = MappingProxyType({}),
+    adjusted_at: Mapping[int, datetime] = MappingProxyType({}),
     unit_keys: Mapping[str, int] | None = None,
     class_ids_by_unit: Mapping[int, tuple[int, ...]] | None = None,
     accounting_classes: Mapping[int, int] | None = None,
@@ -3122,7 +3120,7 @@ async def split_version_history(
     lessons: Sequence[ScheduledLesson],
     assignments: Mapping[int, Assignment],
     executed: Mapping[int, Mapping[int, int]],
-    adjusted_at: Mapping[int, Mapping[int, datetime]],
+    adjusted_at: Mapping[int, datetime],
     *,
     now_utc: datetime,
     retired_ids: Set[int] = frozenset(),
@@ -3155,7 +3153,7 @@ async def _split_version_history(
     lessons: Sequence[ScheduledLesson],
     assignments: Mapping[int, Assignment],
     executed: Mapping[int, Mapping[int, int]],
-    adjusted_at: Mapping[int, Mapping[int, datetime]],
+    adjusted_at: Mapping[int, datetime],
     *,
     now_utc: datetime,
     retired_ids: Set[int],

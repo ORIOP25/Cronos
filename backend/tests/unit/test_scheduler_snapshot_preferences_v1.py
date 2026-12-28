@@ -156,12 +156,8 @@ def test_the_hours_of_planned_substitutions_come_out_of_the_plan(planned, expect
 
 def test_a_joint_unit_takes_the_last_adjustment_of_any_of_its_classes():
     early, late = datetime(2026, 10, 1, tzinfo=UTC), datetime(2026, 10, 2, tzinfo=UTC)
-    joint = SimpleNamespace(
-        assignment_id=9,
-        class_ids=(1, 2),
-        subject_id=10,
-        modules=(ModuleRequirement(5, 1, 60), ModuleRequirement(6, 2, 60)),
-    )
-    by_module = {(1, 10, 5): early, (2, 10, 5): late, (3, 10, 6): late}
+    joint = SimpleNamespace(assignment_id=9, class_ids=(1, 2), subject_id=10)
+    alone = SimpleNamespace(assignment_id=8, class_ids=(3,), subject_id=10)
+    by_subject = {(1, 10): early, (2, 10): late, (3, 11): late}
 
-    assert _unit_adjustments(by_module, [joint]) == {9: {5: late}}
+    assert _unit_adjustments(by_subject, [joint, alone]) == {9: late}
