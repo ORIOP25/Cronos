@@ -321,3 +321,69 @@ async def test_teacher_absence_all_gap_recovers_a_joint_replacement(db_session, 
     )[seed.assignment_ids[1]]
     assert executed_a.get(module1.id, 0) == replacement.credit_minutes
     assert executed_b.get(module1.id, 0) == replacement.credit_minutes
+
+
+async def test_a_class_with_two_units_recovers_a_joint_absence_in_the_joint_one(
+    db_session, monkeypatch
+):
+    """The class owes more than its own unit has left: the rest belongs to the joint unit."""
+    seed = await seed_joint_school(db_session)
+    organization_id = seed.base.organization.id
+    await db_session.commit()
+    await run_generation(db_session, monkeypatch, seed.base, key="two-units")
+    await db_session.refresh(seed.base.state)
+    groups = _joint_groups(
+        await _version_rows(db_session, seed, int(seed.base.state.active_schedule_version_id))
+    )
+    first, second = sorted((group[0] for group in groups), key=lambda row: row.starts_at)[:2]
+    absences = [
+        (first, "COMPLETED", [seed.second_class.id]),
+        (second, "OCCURRENCE", [seed.base.class_.id, seed.second_class.id]),
+    ]
+    for lesson, status, class_ids in absences:
+        await record_lesson_log(
+            db_session,
+            organization_id,
+            membership_id=seed.base.membership.id,
+            lesson_id=lesson.id,
+            status=status,
+            summary="Falta.",
+            notes=None,
+            now_utc=lesson.ends_at,
+            absent_class_ids=class_ids if status == "COMPLETED" else (),
+            planning_relevant=True,
+        )
+        await db_session.commit()
+        items = (await _occurrences(db_session, seed))["items"]
+        item = max(items, key=lambda row: row["id"])
+        await _decide(
+            db_session,
+            seed,
+            item,
+            status=models.LessonOccurrenceStatus.GAP,
+            class_ids=class_ids,
+            now=lesson.ends_at,
+        )
+    open_debt, _ = await load_open_debt(db_session, organization_id, seed.assignment_ids)
+    await _bump_revisions(db_session, seed)
+
+    await run_generation(
+        db_session, monkeypatch, seed.base, key="two-units-repair", now=second.ends_at
+    )
+
+    await db_session.refresh(seed.base.state)
+    version_id = int(seed.base.state.active_schedule_version_id)
+    keys = {
+        row.id: row.teaching_unit_key for row in await _version_rows(db_session, seed, version_id)
+    }
+    reserved = defaultdict(int)
+    for row in await db_session.scalars(
+        select(SchedulerRecoveryReservationV1).where(
+            SchedulerRecoveryReservationV1.organization_id == organization_id,
+            SchedulerRecoveryReservationV1.version_id == version_id,
+            SchedulerRecoveryReservationV1.assignment_id == seed.assignment_ids[1],
+        )
+    ):
+        reserved[keys[row.lesson_id].split(":", 1)[0]] += row.minutes
+    assert reserved == {"D": first.credit_minutes, "J": second.credit_minutes}
+    assert sum(open_debt.values()) == first.credit_minutes + 2 * second.credit_minutes

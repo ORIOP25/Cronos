@@ -545,3 +545,66 @@ def build_teaching_units(
     precedences = _precedences(units, stage_keys, unit_ids)
     accounting_by_id = {unit_ids[key]: payers for key, payers in accounting.items()}
     return TeachingUnitPlan(units, precedences, accounting_by_id, unit_ids)
+
+
+_CLAIM_UNIT_RANK = {"D": 0, "J": 1, "S": 2, "A": 3}
+
+
+def map_claim_units(
+    plan: TeachingUnitPlan,
+    class_by_assignment: Mapping[int, int],
+    open_debt: Mapping[int, int],
+    owners: Mapping[int, int],
+    *,
+    protected: Mapping[int, int] | None = None,
+    held: Mapping[tuple[int, int], int] | None = None,
+) -> tuple[dict[int, int], dict[int, int]]:
+    """Map every open debt claim to a teaching unit and its class (WBS 3.2.4).
+
+    The accounting assignment of the debt (``owners``) names the class. The unit is the
+    deficit (``D``) unit of that class while it has room for the claim, otherwise the joint
+    unit, then the separate and assignment units. ``protected`` holds the minutes of each
+    unit inside the stability window, that take no new debt. ``held`` holds the minutes of
+    a ``(claim, unit)`` that those lessons already recover.
+    """
+    protected, held = protected or {}, held or {}
+    units = {unit.unit_id: unit for unit in plan.units}
+    units_of: dict[int, list[int]] = defaultdict(list)
+    for unit_id, payers in plan.accounting_assignments.items():
+        for payer in payers:
+            units_of[payer].append(unit_id)
+
+    def rank(unit_id: int) -> tuple[int, int]:
+        return (_CLAIM_UNIT_RANK.get(units[unit_id].key.split(":", 1)[0], 4), unit_id)
+
+    taken: dict[tuple[int, int | None], int] = defaultdict(int)
+    claim_units: dict[int, int] = {}
+    claim_classes: dict[int, int] = {}
+    for claim_id, minutes in sorted(open_debt.items()):
+        candidates = sorted(units_of.get(owners.get(claim_id), ()), key=rank)
+        if not candidates:
+            continue
+        class_id = class_by_assignment.get(owners[claim_id])
+        if class_id is not None:
+            claim_classes[claim_id] = class_id
+        open_units = [
+            unit_id
+            for unit_id in candidates
+            if class_id in units[unit_id].class_ids and units[unit_id].residual_minutes > 0
+        ]
+
+        def needed(unit_id: int, claim: int = claim_id, owed: int = minutes) -> int:
+            return owed - held.get((claim, unit_id), 0)
+
+        with_room = [
+            unit_id
+            for unit_id in open_units
+            if taken[unit_id, class_id] + needed(unit_id)
+            <= units[unit_id].residual_minutes - protected.get(unit_id, 0)
+        ]
+        # A lesson that already recovers the claim keeps it.
+        with_room.sort(key=lambda unit_id: (needed(unit_id), rank(unit_id)))
+        chosen = (with_room or open_units or candidates)[0]
+        taken[chosen, class_id] += needed(chosen)
+        claim_units[claim_id] = chosen
+    return claim_units, claim_classes

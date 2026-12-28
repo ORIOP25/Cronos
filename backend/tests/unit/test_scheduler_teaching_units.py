@@ -9,6 +9,7 @@ from app.scheduler.domain.teaching_units import (
     AssignmentPlan,
     JointGroupPlan,
     build_teaching_units,
+    map_claim_units,
 )
 
 SUBJECT = 1
@@ -387,3 +388,48 @@ def test_duplicate_assignment_identifiers_are_rejected():
             (),
             frozenset(),
         )
+
+
+def lagging_class():
+    """Class 20 lags 120 minutes: its own unit has them, and the joint unit has 900."""
+    module = (ModuleRequirement(1, 1, 1500),)
+    plan = build_teaching_units(
+        (
+            assignment(1, 10, module, executed={1: 600}),
+            assignment(2, 20, module, executed={1: 480}),
+        ),
+        (group(1, (1,), (1, 2)),),
+        frozenset(),
+    )
+    return plan, plan.unit_ids["D:2:1"], plan.unit_ids["J:1:1"]
+
+
+def test_debt_fills_the_own_unit_of_the_class_and_then_the_joint_one():
+    plan, own, joint = lagging_class()
+    debt = {5: 60, 6: 60, 7: 60, 8: 60}
+
+    units, classes = map_claim_units(plan, {1: 10, 2: 20}, debt, {5: 2, 6: 2, 7: 2, 8: 1})
+
+    assert units == {5: own, 6: own, 7: joint, 8: joint}
+    assert classes == {5: 20, 6: 20, 7: 20, 8: 10}
+
+
+def test_lessons_in_the_stability_window_take_no_new_debt():
+    plan, own, joint = lagging_class()
+    debt, owners = {5: 60, 6: 60}, {5: 2, 6: 2}
+
+    units, _ = map_claim_units(plan, {1: 10, 2: 20}, debt, owners, protected={own: 60})
+    kept, _ = map_claim_units(
+        plan, {1: 10, 2: 20}, debt, owners, protected={joint: 60}, held={(6, joint): 60}
+    )
+
+    assert units == {5: own, 6: joint}
+    assert kept == {5: own, 6: joint}
+
+
+def test_debt_without_room_anywhere_stays_in_the_own_unit():
+    plan, own, _joint = lagging_class()
+
+    units, _ = map_claim_units(plan, {1: 10, 2: 20}, {5: 2000}, {5: 2})
+
+    assert units == {5: own}
