@@ -112,7 +112,7 @@ describe('LessonHistory', () => {
     rows.forEach((row) => expect(row).toHaveTextContent(byLine))
   })
 
-  it('starts an undone change with Desfeito: and shows five rows at a time', () => {
+  it('starts an undone move with Mudança desfeita and shows five rows at a time', () => {
     const rows = Array.from({ length: 7 }, (_, index) => edit({
       id: 20 - index,
       action: index === 0 ? 'MOVE' : 'REMOVE',
@@ -126,12 +126,51 @@ describe('LessonHistory', () => {
 
     expect(screen.getAllByRole('listitem')).toHaveLength(5)
     expect(screen.getAllByRole('listitem')[0]).toHaveTextContent(
-      'Desfeito: Matemática de Turma A passou de quarta, 10 de março, 10:30 para terça, 9 de março, 08:30',
+      'Mudança desfeita: Matemática de Turma A voltou a terça, 9 de março, 08:30',
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Mostrar mais' }))
     expect(screen.getAllByRole('listitem')).toHaveLength(7)
     expect(screen.queryByRole('button', { name: 'Mostrar mais' })).not.toBeInTheDocument()
+  })
+
+  it('says what each undo undid, with the hour of the lesson', () => {
+    mocks.result = loaded([
+      edit({
+        id: 4,
+        action: 'MOVE',
+        undoes: 3,
+        before: moved,
+        after: lesson({ subject_name: 'Português 11', class_names: ['REST 11'] }),
+      }),
+      edit({
+        id: 3,
+        action: 'CREATE',
+        undoes: 2,
+        before: null,
+        after: lesson({ subject_name: 'Português 11', class_names: ['REST 11'] }),
+      }),
+      edit({
+        id: 2,
+        action: 'REMOVE',
+        undoes: 1,
+        before: lesson({ subject_name: 'Português 11', class_names: ['REST 11'] }),
+        after: null,
+      }),
+    ])
+    renderWithProviders(<LessonHistory />)
+    openSection()
+
+    const rows = screen.getAllByRole('listitem')
+    expect(rows[0]).toHaveTextContent(
+      'Mudança desfeita: Português 11 de REST 11 voltou a terça, 9 de março, 08:30',
+    )
+    expect(rows[1]).toHaveTextContent(
+      'Remoção desfeita: Português 11 de REST 11, terça, 9 de março, 08:30',
+    )
+    expect(rows[2]).toHaveTextContent(
+      'Criação desfeita: Português 11 de REST 11, terça, 9 de março, 08:30',
+    )
   })
 
   it('offers Desfazer only when allowed, names the subject and date, and undoes without asking', async () => {

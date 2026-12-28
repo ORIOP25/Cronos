@@ -41,10 +41,17 @@ function lessonSentence(row) {
   return `${subject} de ${classes} passou de ${prettySlot(before)} para ${prettySlot(after)}`
 }
 
-const sentenceOf = (row) => {
-  const sentence = lessonSentence(row)
-  return row.undoes != null ? `Desfeito: ${sentence}` : sentence
+function undoneSentence(row) {
+  const lesson = row.after ?? row.before
+  const subject = `${lesson?.subject_name ?? ''} de ${classNamesOf(lesson)}`
+  if (row.action === 'CREATE') return `Remoção desfeita: ${subject}, ${prettySlot(lesson)}`
+  if (row.action === 'REMOVE') return `Criação desfeita: ${subject}, ${prettySlot(lesson)}`
+  return `Mudança desfeita: ${subject} voltou a ${prettySlot(lesson)}`
 }
+
+const sentenceOf = (row) => (
+  row.undoes != null ? undoneSentence(row) : lessonSentence(row)
+)
 
 const undoName = (row) => {
   const lesson = row.after ?? row.before
