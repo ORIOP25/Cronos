@@ -154,6 +154,20 @@ def frontier_credit(
     return tuple(credits)
 
 
+def progress_after(
+    modules: Sequence[ModuleRequirement], completed: Mapping[int, int], minutes: int
+) -> dict[int, int]:
+    """Minutes of each module once ``minutes`` more are given, at most the whole plan."""
+    progress = dict(completed)
+    for module in sorted(modules, key=lambda row: row.sequence):
+        current = progress.get(module.module_id, 0)
+        taken = min(minutes, max(0, module.required_minutes - current))
+        if taken:
+            progress[module.module_id] = current + taken
+            minutes -= taken
+    return progress
+
+
 def joint_frontier_credit(
     modules: Sequence[ModuleRequirement],
     completed_by_class: Mapping[int, Mapping[int, int]],

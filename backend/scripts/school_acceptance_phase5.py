@@ -384,7 +384,7 @@ async def _hours_in_use(loaded: Any, version_id: int) -> tuple[list[Taken], froz
     """
     from zoneinfo import ZoneInfo
 
-    from sqlalchemy import and_, select
+    from sqlalchemy import and_, func, select
 
     from app import models
     from app.db.tenant import set_async_tenant_context
@@ -431,6 +431,15 @@ async def _hours_in_use(loaded: Any, version_id: int) -> tuple[list[Taken], froz
             )
         ).all()
         shared = await load_shared_room_ids(db, org)
+        planned = await db.scalar(
+            select(func.count()).where(
+                block.organization_id == org, block.status == models.OperationalBlockStatus.ACTIVE
+            )
+        )
+    found = sum(replacement is not None for *_lesson, replacement in lessons)
+    core._require(
+        found == planned, f"{planned} substitutions are planned and the version has {found}."
+    )
 
     def taken(key: str, row: Any, teacher: int, class_id: int | None, room: int | None) -> Taken:
         start, end = row.starts_at.astimezone(zone), row.ends_at.astimezone(zone)
@@ -652,7 +661,8 @@ async def _remove_lessons(
     Two kinds of lesson have no promise of another hour, and the handover of the phase names
     them. A subject in a row: its only legal hour can be the one that it leaves, on a day
     where a generation adds nothing. A teacher who already had hours without a place: the
-    generation gives their free hours to any of their lessons.
+    generation gives their free hours to any of their lessons. Joint lessons stay out too:
+    their removal is proven in the tests of the API.
     """
     holes: list[dict[str, Any]] = []
     for row in lessons:

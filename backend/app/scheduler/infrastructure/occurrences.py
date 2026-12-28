@@ -1544,7 +1544,7 @@ def _substitute_exclusions(
             joint_modules = facts.joint_modules.get(joint_group_id, frozenset())
             if next_residual_is_joint(
                 facts.planning.get(assignment.id, ()),
-                facts.executed.get(assignment.id, {}),
+                facts.progress.get(assignment.id, {}),
                 joint_modules,
             ):
                 exclusions.append(
@@ -1567,12 +1567,9 @@ def _substitute_exclusions(
                 )
             )
         else:
-            executed = facts.executed.get(assignment.id, {})
             try:
                 frontier_credit(
-                    modules,
-                    executed,
-                    lesson.credit_minutes + facts.planned_minutes.get(assignment.id, 0),
+                    modules, facts.progress.get(assignment.id, {}), lesson.credit_minutes
                 )
             except ValueError:
                 exclusions.append(
@@ -1598,7 +1595,7 @@ def _substitute_exclusions(
     next_flags = [
         next_residual_is_joint(
             facts.planning.get(row.id, ()),
-            facts.executed.get(row.id, {}),
+            facts.progress.get(row.id, {}),
             joint_modules,
         )
         for row in candidate_assignments
@@ -1617,12 +1614,10 @@ def _substitute_exclusions(
     residual = joint_residual_minutes(
         [row.id for row in residual_assignments],
         facts.planning,
-        facts.executed,
+        facts.progress,
         joint_modules,
     )
-    # A joint substitution is planned once in each class, and uses the joint hours once.
-    planned = max((facts.planned_minutes.get(row.id, 0) for row in residual_assignments), default=0)
-    if residual < lesson.credit_minutes + planned:
+    if residual < lesson.credit_minutes:
         exclusions.append(
             exclusion(
                 "no_capacity",

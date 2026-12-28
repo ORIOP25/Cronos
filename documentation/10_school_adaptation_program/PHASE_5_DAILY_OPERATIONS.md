@@ -169,7 +169,7 @@ Os estados de falta e de substituição não mudam. Ver o guia de faltas.
 | F5-R05 | Mesmo juiz | 200 posições ao acaso de um horário real | A edição e `validate_candidate` concordam nas 200. No dia curto a edição pode ser mais exigente |
 | F5-R06 | Viagem | Mover uma aula que deixa 20 minutos para mudar de edifício | Recusado, razão "viagem" |
 | F5-R07 | Passado | Mover uma aula de ontem | Recusado |
-| F5-R08 | Soma | Remover uma aula e gerar a atualização | A hora volta a ser colocada; total igual |
+| F5-R08 | Soma | Remover uma aula e gerar a atualização | A hora volta a ser colocada; total igual, exceto nos dois casos dos [riscos abertos](#passagem-para-a-fase-seguinte) |
 | F5-R09 | Criar | Criar numa turma sem horas por dar na disciplina | Disciplina não aparece; pedido direto recusado |
 | F5-R10 | Ordem dos módulos | Remover a primeira aula de M1 com M2 a seguir | As aulas seguintes passam a M1 até acabar; nenhum crédito passado muda |
 | F5-R11 | Desfazer | Mover, desfazer | Mesma hora e sala; dois registos no histórico |
@@ -211,7 +211,7 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 
 1. Com o ano da escola piloto publicado, registar uma falta de uma semana. Contar os cliques: no máximo 6 com as sugestões aceites.
 2. Mover 10 aulas, criar 3 e remover 3. Correr o validador sobre o horário inteiro: zero violações novas.
-3. Gerar a atualização. As horas removidas voltam a ter lugar.
+3. Gerar a atualização. As horas removidas voltam a ter lugar, exceto nos dois casos dos [riscos abertos](#passagem-para-a-fase-seguinte).
 4. Abrir a página pública num telemóvel, sem sessão.
 5. Confirmar o ensaio 2 de HO-03: tentar criar, mover e gerar aulas numa turma em FCT.
 6. O responsável faz os passos 1 e 2 sozinho, sem ajuda.
@@ -244,7 +244,7 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 - Um evento do calendário pertence ao ano em que a data de início da escola estava quando foi criado. Se a escola mudar essa data de um ano civil para outro, os eventos antigos deixam de contar, e o ecrã mostra-os fora do ano.
 - Uma geração não acrescenta aulas dentro dos dias protegidos. Uma hora retirada à mão nesses dias a uma disciplina seguida pode por isso ficar por colocar, quando o único sítio legal é o que ela tinha. A direção pode repô-la à mão.
 - Uma hora retirada à mão a um professor que já tem horas por colocar volta a competir com as outras horas dele. A geração seguinte pode dar o lugar a outra aula do mesmo professor.
-- O ensaio retira aulas só fora destes dois casos. Em dois ensaios anteriores, uma de três horas retiradas ficou por colocar, uma vez por cada um destes motivos.
+- O ensaio retira aulas só fora destes dois casos e nunca uma aula conjunta, cuja remoção está provada nos testes da API. Em dois ensaios anteriores, uma de três horas retiradas ficou por colocar, uma vez por cada um destes motivos.
 - Uma geração não conta as aulas substituídas de um dia futuro como aulas da turma. Se tirar desse dia as aulas que estavam entre elas, a turma pode ficar com dois furos. No ensaio aconteceu num dia, com uma aula conjunta de duas turmas. O motor não tem hoje onde contar essas horas; o limite é anterior a esta fase.
 - Entre uma falta e a geração seguinte, o horário publicado ainda tem as aulas perdidas, por isso o validador queixa-se delas se julgar só esse horário.
 

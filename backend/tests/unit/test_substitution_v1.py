@@ -483,6 +483,17 @@ def test_lesson_module_ids_projects_the_credit_of_the_substitute_lesson() -> Non
     assert lesson_module_ids(modules, {}, lesson, ()) == (101,)
 
 
+@pytest.mark.parametrize(
+    ("earlier", "expected"), [(0, (101,)), (1, (101, 102)), (2, (102,)), (5, (102,))]
+)
+def test_a_substitute_lesson_after_the_whole_plan_gives_the_end_of_it(earlier, expected) -> None:
+    """The published lessons already fill the plan until the next generation."""
+    modules = (ModuleRequirement(101, 1, 90), ModuleRequirement(102, 2, 90))
+    before = [FutureLesson(row + 1, MONDAY, 480 + row, 60, 60) for row in range(earlier)]
+
+    assert lesson_module_ids(modules, {}, FutureLesson(9, MONDAY, 540, 60, 60), before) == expected
+
+
 def test_subject_rules_exclude_a_held_module_day() -> None:
     lesson = _lesson(MONDAY, time(9), time(10))
     week = _week()

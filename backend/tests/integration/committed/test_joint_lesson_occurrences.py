@@ -321,6 +321,109 @@ async def test_a_single_class_substitute_cannot_give_a_joint_subject(db_session)
     assert {exclusion["code"] for exclusion in candidate["exclusions"]} == {"joint_in_progress"}
 
 
+async def test_planned_substitutions_move_a_single_class_on_to_the_joint_part(db_session):
+    """The own module ends with the first substitution, so the next one would be joint (J15)."""
+    seed = await seed_v1_assignment(
+        db_session, clerk_user_id="joint_next", clerk_org_id="joint_next_org"
+    )
+    seed.year.timezone = "UTC"
+    class_b = models.Class(
+        name="B",
+        size=18,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=seed.course.id,
+        organization_id=seed.organization.id,
+    )
+    db_session.add(class_b)
+    await db_session.flush()
+    db_session.add(
+        models.Timeslot(
+            organization_id=seed.organization.id,
+            day_of_week=SCHOOL_DATE.weekday(),
+            start_time=time(10, 0),
+            end_time=time(10, 50),
+        )
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    subject, teacher, _module, _assignments = await add_joint_subject(
+        db_session, seed, class_b, name="Português"
+    )
+    own = models.Module(
+        organization_id=seed.organization.id,
+        subject_id=subject.id,
+        name="Módulo só da turma A",
+        required_minutes=50,
+        order=0,
+    )
+    db_session.add(own)
+    await db_session.flush()
+    link_id = await db_session.scalar(
+        select(models.ClassSubjectLink.id).where(
+            models.ClassSubjectLink.organization_id == seed.organization.id,
+            models.ClassSubjectLink.subject_id == subject.id,
+            models.ClassSubjectLink.class_id == seed.class_.id,
+        )
+    )
+    await db_session.execute(
+        models.class_subject_module.insert().values(
+            organization_id=seed.organization.id, class_subject_link_id=link_id, module_id=own.id
+        )
+    )
+    for week in range(2):
+        start = MOMENT + timedelta(days=7 * week)
+        lesson = await add_lesson(
+            db_session,
+            seed,
+            version,
+            stable_key=f"next{week}",
+            school_date=SCHOOL_DATE + timedelta(days=7 * week),
+            start=start,
+            end=start + timedelta(minutes=50),
+        )
+        await record_lesson_log(
+            db_session,
+            seed.organization.id,
+            membership_id=seed.membership.id,
+            lesson_id=lesson.id,
+            status="OCCURRENCE",
+            summary="Falta.",
+            notes=None,
+            now_utc=MOMENT,
+        )
+    await db_session.commit()
+    items = (await occurrences_v1.list_occurrences(db_session, seed.organization.id))["items"]
+    first, second = sorted(items, key=lambda row: row["id"])
+
+    async def codes(item) -> set[str]:
+        diagnostics = await occurrences_v1.get_substitute_diagnostics(
+            db_session, seed.organization.id, item["id"]
+        )
+        candidate = next(
+            row for row in diagnostics["candidates"] if row["subject_id"] == subject.id
+        )
+        return {exclusion["code"] for exclusion in candidate["exclusions"]}
+
+    assert await codes(second) == set()
+    await occurrences_v1.update_occurrence(
+        db_session,
+        seed.organization.id,
+        first["id"],
+        schemas.LessonOccurrenceUpdate(
+            status=models.LessonOccurrenceStatus.SUBSTITUTED,
+            version=first["version"],
+            substitute_teacher_id=teacher.id,
+            substitute_subject_id=subject.id,
+        ),
+        decided_by_membership_id=seed.membership.id,
+        now_utc=MOMENT,
+    )
+    await db_session.commit()
+
+    assert await codes(second) == {"joint_in_progress"}
+
+
 async def test_a_joint_substitution_plans_and_concludes_every_member(db_session):
     seed, class_b, assignment_b, _group = await seed_joint_pair(
         db_session, clerk_user_id="joint_sub", clerk_org_id="joint_sub_org"

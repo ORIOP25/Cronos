@@ -33,7 +33,7 @@ from app.scheduler.domain.home_rooms import room_choice_rank
 from app.scheduler.domain.projection import (
     FutureLesson,
     ModuleRequirement,
-    project_module_slices,
+    residual_module_ranges,
 )
 from app.scheduler.domain.role_capacity import (
     ProtectedRoleSlot,
@@ -750,17 +750,22 @@ def lesson_module_ids(
     lesson: FutureLesson,
     earlier: Sequence[FutureLesson],
 ) -> tuple[int, ...]:
-    """Modules a substitute lesson gives, after executed and earlier published credit."""
-    try:
-        slices = project_module_slices(
-            modules,
-            completed_minutes=completed_minutes,
-            lessons=(*earlier, lesson),
-            require_complete=False,
-        )
-    except ValueError:
+    """Modules a substitute lesson gives, after executed and earlier published credit.
+
+    Until the next generation the published lessons can already fill the plan. A lesson
+    after all of them gives the end of it.
+    """
+    ranges = residual_module_ranges(modules, completed_minutes)
+    if not ranges:
         return ()
-    return tuple(row.module_id for row in slices if row.lesson_id == lesson.lesson_id)
+    last_start = ranges[-1][2] - lesson.credit_minutes
+    start = max(0, min(sum(row.credit_minutes for row in earlier), last_start))
+    end = start + lesson.credit_minutes
+    return tuple(
+        module_id
+        for module_id, module_start, module_end in ranges
+        if module_start < end and start < module_end
+    )
 
 
 def next_residual_is_joint(

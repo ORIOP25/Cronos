@@ -141,7 +141,8 @@ def test_a_class_avoid_period_counts_as_a_preference_violation():
         pytest.param({1: 180}, {1: 180, 2: 60}, id="what-is-left-goes-to-the-next-module"),
         pytest.param({1: 60, 2: 60}, {1: 120, 2: 60}, id="each-in-its-module"),
         pytest.param({1: 600}, {1: 180, 2: 120}, id="never-more-than-the-plan"),
-        pytest.param({9: 60}, {1: 60}, id="a-module-that-left-the-plan"),
+        pytest.param({9: 60}, {1: 120}, id="a-module-that-left-the-plan"),
+        pytest.param({2: 180}, {1: 120, 2: 120}, id="the-last-module-is-full"),
     ],
 )
 def test_the_hours_of_planned_substitutions_come_out_of_the_plan(planned, expected):

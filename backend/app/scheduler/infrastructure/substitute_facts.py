@@ -30,6 +30,7 @@ from app.scheduler.domain.candidate import (
     LunchRule,
     building_of_class_on,
 )
+from app.scheduler.domain.demand import progress_after
 from app.scheduler.domain.grid_versions import GridVersionRef, select_effective_grid_version
 from app.scheduler.domain.projection import FutureLesson, ModuleRequirement
 from app.scheduler.domain.role_capacity import (
@@ -220,7 +221,7 @@ class LessonFacts:
     assignments: Mapping[tuple[int, int], tuple[AssignmentFact, ...]]
     planning: Mapping[int, tuple[ModuleRequirement, ...]]
     executed: Mapping[int, Mapping[int, int]]
-    planned_minutes: Mapping[int, int]
+    progress: Mapping[int, Mapping[int, int]]
     earlier_lessons: Mapping[int, tuple[FutureLesson, ...]]
     lesson_future: FutureLesson | None
     joint_group_containing: Mapping[tuple[int, int], int | None]
@@ -834,7 +835,7 @@ async def load_lesson_facts(
             assignments={},
             planning={},
             executed={},
-            planned_minutes={},
+            progress={},
             earlier_lessons={},
             lesson_future=None,
             joint_group_containing={},
@@ -1158,13 +1159,16 @@ async def load_lesson_facts(
         int((lesson.ends_at - lesson.starts_at).total_seconds() // 60),
         lesson.credit_minutes,
     )
-    planned_minutes = {
-        assignment_id: sum(row.credit_minutes for row in rows)
-        for assignment_id, rows in (
-            await _planned_substitutions(
-                db, organization_id, all_assignment_ids, lesson.stable_key, zone
-            )
-        ).items()
+    planned = await _planned_substitutions(
+        db, organization_id, all_assignment_ids, lesson.stable_key, zone
+    )
+    progress = {
+        assignment_id: progress_after(
+            modules,
+            executed.get(assignment_id, {}),
+            sum(row.credit_minutes for row in planned.get(assignment_id, ())),
+        )
+        for assignment_id, modules in planning.items()
     }
     earlier_lessons: dict[int, tuple[FutureLesson, ...]] = {}
     if all_assignment_ids and any(
@@ -1625,7 +1629,7 @@ async def load_lesson_facts(
         assignments=assignment_facts,
         planning=planning,
         executed=executed,
-        planned_minutes=planned_minutes,
+        progress=progress,
         earlier_lessons=earlier_lessons,
         lesson_future=lesson_future,
         joint_group_containing=joint_group_containing,
