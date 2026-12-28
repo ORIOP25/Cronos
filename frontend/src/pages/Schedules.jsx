@@ -41,7 +41,7 @@ import StatePanel from '../components/StatePanel'
 import { useOrganization } from '@clerk/react'
 import { addDays, formatDate, getCurrentWeekMonday } from '../utils/formatUtils'
 import { collectInternshipDays } from '../utils/internshipDays'
-import { getApiErrorCode, getApiErrorMessage, getApiErrorPresentation } from '../utils/apiErrors'
+import { getApiErrorMessage, getApiErrorPresentation } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { readExpiringValue, writeExpiringValue } from '../utils/expiringStorage'
 
@@ -580,18 +580,11 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     })
   }
 
-  const handleRemoveLesson = async (slot) => {
-    try {
-      return await removeLessonMutation.mutateAsync({
-        lesson_id: slot.scheduler_lesson_id,
-        shown_starts_at: slot.starts_at,
-        shown_room_id: slot.room.id,
-      })
-    } catch (err) {
-      if (getApiErrorCode(err) === 'lesson_changed') void refetchWeekSchedule()
-      throw err
-    }
-  }
+  const handleRemoveLesson = (slot) => removeLessonMutation.mutateAsync({
+    lesson_id: slot.scheduler_lesson_id,
+    shown_starts_at: slot.starts_at,
+    shown_room_id: slot.room.id,
+  })
 
   const canCreateLesson = viewMode === 'class'
     && Boolean(classId)

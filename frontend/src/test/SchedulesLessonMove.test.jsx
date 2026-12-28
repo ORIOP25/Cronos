@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   places: null,
   move: vi.fn(),
   remove: vi.fn(),
-  weekRefetch: vi.fn(),
   weekGrids: vi.fn(() => ({ data: null })),
 }))
 
@@ -24,7 +23,7 @@ vi.mock('../features/scheduling/data', () => ({
   useDeadlineAuthorizations: () => ({ data: { items: [] }, isError: false }),
   useGrantDeadlineAuthorizations: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useRevokeDeadlineAuthorization: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useWeekSchedule: () => ({ data: [], isFetching: false, isError: false, refetch: mocks.weekRefetch }),
+  useWeekSchedule: () => ({ data: [], isFetching: false, isError: false, refetch: vi.fn() }),
   useLessonPlaces: () => ({ data: mocks.places, isLoading: false, isError: false, error: null, refetch: vi.fn() }),
   useMoveLesson: () => ({ mutateAsync: mocks.move, isPending: false }),
   useCreateLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -145,7 +144,6 @@ describe('Schedules move screen', () => {
     mocks.places = places
     mocks.move.mockReset()
     mocks.remove.mockReset()
-    mocks.weekRefetch.mockReset()
     mocks.weekGrids.mockClear()
   })
 
@@ -226,7 +224,7 @@ describe('Schedules move screen', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
-  it('loads the timetable again when the lesson changed before removing', async () => {
+  it('closes the lesson that changed before removing', async () => {
     mocks.remove.mockRejectedValue({
       response: {
         status: 409,
@@ -240,7 +238,6 @@ describe('Schedules move screen', () => {
     const confirm = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
     fireEvent.click(within(confirm).getByRole('button', { name: 'Remover aula' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Esta aula mudou entretanto. O horário foi atualizado.')
-    expect(mocks.weekRefetch).toHaveBeenCalled()
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 })
