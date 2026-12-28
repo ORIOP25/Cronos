@@ -87,7 +87,7 @@ const LessonPlaces = ({ lessonId, classId, initialWeekStart, onClose }) => {
 
   const lesson = data?.lesson ?? null
   const lock = data?.lock ?? null
-  const places = data?.places ?? []
+  const places = useMemo(() => data?.places ?? [], [data?.places])
 
   useEffect(() => {
     const title = headerRef.current?.querySelector('h1')

@@ -67,6 +67,11 @@ vi.mock('../features/scheduling/data', () => ({
   },
   useLessonPlaces: () => ({ data: null, isLoading: false, isError: false, error: null, refetch: vi.fn() }),
   useMoveLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useCreateLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useRemoveLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useUndoLessonEdit: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useLessonEdits: () => ({ data: [], isLoading: false, isError: false, error: null, refetch: vi.fn() }),
+  useClassOffers: () => ({ data: [], isLoading: false, isError: false, error: null, refetch: vi.fn() }),
 }))
 
 vi.mock('../features/members/data', () => ({

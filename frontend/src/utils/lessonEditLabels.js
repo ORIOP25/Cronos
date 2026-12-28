@@ -47,7 +47,7 @@ export const reasonLabel = (code) => labelOf(REASON_LABELS, code)
 export const noticeLabel = (code) => labelOf(NOTICE_LABELS, code)
 export const lockLabel = (code) => labelOf(LOCK_LABELS, code)
 
-const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1)
+export const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1)
 
 export function lessonEditErrorMessage(error, fallback) {
   const detail = error?.response?.data?.detail

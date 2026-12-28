@@ -14,7 +14,7 @@ import {
   useSchedulerStatus, useCurrentDraftSummary, useApproveDraft, useRejectDraft,
   useGenerateSchedule, useScheduleTaskStatus, useCancelScheduleTask,
   useWeekSchedule, useDeadlineAuthorizations, useGrantDeadlineAuthorizations,
-  useRevokeDeadlineAuthorization,
+  useRevokeDeadlineAuthorization, useRemoveLesson,
 } from '../features/scheduling/data'
 import { usePrevalidation } from '../features/readiness/data'
 import { useBuildings, useClasses, useClassDetails, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
@@ -27,6 +27,8 @@ import WeekGrid from '../components/WeekGrid'
 import WeekNavigator from '../components/WeekNavigator'
 import LessonLogModal from '../components/LessonLogModal'
 import LessonPlaces from '../components/schedules/LessonPlaces'
+import CreateLessonModal from '../components/schedules/CreateLessonModal'
+import LessonHistory from '../components/schedules/LessonHistory'
 import KPISidebar from '../components/schedules/KPISidebar'
 import DraftPanel, { DeadlineAuthorizationsList } from '../components/schedules/DraftPanel'
 import GenerationStatusPanel from '../components/schedules/GenerationStatusPanel'
@@ -39,7 +41,7 @@ import StatePanel from '../components/StatePanel'
 import { useOrganization } from '@clerk/react'
 import { addDays, formatDate, getCurrentWeekMonday } from '../utils/formatUtils'
 import { collectInternshipDays } from '../utils/internshipDays'
-import { getApiErrorMessage, getApiErrorPresentation } from '../utils/apiErrors'
+import { getApiErrorCode, getApiErrorMessage, getApiErrorPresentation } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { readExpiringValue, writeExpiringValue } from '../utils/expiringStorage'
 
@@ -216,6 +218,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   }, [urlWeekStart, weekStart])
   const [adminLessonLogSlot, setAdminLessonLogSlot] = useState(null)
   const [movingLesson, setMovingLesson] = useState(null)
+  const [creatingLesson, setCreatingLesson] = useState(null)
   const [generationActionError, setGenerationActionError] = useState(null)
   const [generationConfirmation, setGenerationConfirmation] = useState(null)
   const [previewedProposalId, setPreviewedProposalId] = useState(null)
@@ -234,6 +237,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const cancelGenerationMutation = useCancelScheduleTask()
   const approveMutation  = useApproveDraft()
   const rejectMutation   = useRejectDraft()
+  const removeLessonMutation = useRemoveLesson()
   const grantAuthorizationsMutation = useGrantDeadlineAuthorizations()
   const revokeAuthorizationMutation = useRevokeDeadlineAuthorization()
   const attemptScope = useAttemptScope()
@@ -564,6 +568,38 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     setAdminLessonLogSlot(slot)
   }
 
+  const openCreateLesson = (cell) => {
+    if (!classId || !cell) return
+    const selectedClass = classes.find((row) => String(row.id) === String(classId))
+    setCreatingLesson({
+      classId,
+      className: selectedClass?.name ?? classDetails?.name ?? '',
+      date: cell.date,
+      startTime: cell.startTime,
+      endTime: cell.endTime,
+    })
+  }
+
+  const handleRemoveLesson = async (slot) => {
+    try {
+      return await removeLessonMutation.mutateAsync({
+        lesson_id: slot.scheduler_lesson_id,
+        shown_starts_at: slot.starts_at,
+        shown_room_id: slot.room.id,
+      })
+    } catch (err) {
+      if (getApiErrorCode(err) === 'lesson_changed') void refetchWeekSchedule()
+      throw err
+    }
+  }
+
+  const canCreateLesson = viewMode === 'class'
+    && Boolean(classId)
+    && !readOnly
+    && !isTutorial
+    && !showingProposal
+    && schedulerStatus?.publication_state === 'PUBLISHED'
+
   let weekGridContent = <StatePanel state="empty" title="Escolha uma seleção" description="Selecione uma turma ou professor para visualizar o horário da semana." />
 
   if (hasSelection) {
@@ -584,6 +620,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
         rolesLoading={rolesEnabled && Boolean(rolesLoading)}
         rolesError={rolesEnabled && Boolean(rolesLoadError)}
         fitViewport
+        {...(canCreateLesson ? { onCreateLesson: openCreateLesson } : {})}
       />
     )
   }
@@ -630,7 +667,18 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
           readOnly={readOnly}
           allowedActions={allowedActions}
           referenceDate={referenceDate}
-          {...(canMoveLesson ? { onMove: openMoveScreen } : {})}
+          {...(canMoveLesson ? { onMove: openMoveScreen, onRemove: handleRemoveLesson } : {})}
+        />
+      ) : null}
+
+      {creatingLesson ? (
+        <CreateLessonModal
+          classId={creatingLesson.classId}
+          className={creatingLesson.className}
+          date={creatingLesson.date}
+          startTime={creatingLesson.startTime}
+          endTime={creatingLesson.endTime}
+          onClose={() => setCreatingLesson(null)}
         />
       ) : null}
 
@@ -933,6 +981,8 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
           {weekGridContent}
         </CCardBody>
       </CCard>
+
+      {!readOnly && !isTutorial && <LessonHistory />}
 
       {viewMode === 'class' && Boolean(classId) && (
         <CCard className="border-0">

@@ -350,3 +350,186 @@ describe('LessonLogModal move entry', () => {
     expect(screen.queryByRole('button', { name: 'Mover aula' })).not.toBeInTheDocument()
   })
 })
+
+describe('LessonLogModal remove entry', () => {
+  const referenceDate = new Date('2026-09-14T09:00:00Z').getTime()
+  const futureSlot = {
+    date: '2026-09-16',
+    lesson_log_status: 'PENDING',
+    block_source: 'planned',
+    timeslot: { start_time: '10:00:00', end_time: '11:00:00' },
+    scheduler_lesson_id: 2,
+    starts_at: '2026-09-16T10:00:00+00:00',
+    ends_at: '2026-09-16T11:00:00+00:00',
+    room: { id: 3, name: 'Sala A' },
+    is_past: false,
+  }
+
+  beforeEach(() => {
+    mutations.upsert.mockReset()
+    mutations.isPending = false
+  })
+
+  it('asks first inline and sends nothing until Remover aula is confirmed', async () => {
+    const onRemove = vi.fn().mockResolvedValueOnce({ edit_id: 5, lesson: null, notices: [] })
+    const onClose = vi.fn()
+    renderWithProviders(
+      <LessonLogModal
+        isAdmin
+        onClose={onClose}
+        onRemove={onRemove}
+        slot={futureSlot}
+        referenceDate={referenceDate}
+      />,
+      { withToaster: true },
+    )
+
+    const trigger = screen.getByRole('button', { name: 'Remover aula' })
+    expect(trigger).toHaveClass('btn-outline-danger')
+    fireEvent.click(trigger)
+
+    const banner = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
+    expect(banner).toHaveTextContent('Remover esta aula? As horas voltam a ficar por colocar e a próxima geração dá-lhes lugar.')
+    expect(onRemove).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Remover aula' })).toBe(
+      within(banner).getByRole('button', { name: 'Remover aula' }),
+    )
+
+    fireEvent.click(within(banner).getByRole('button', { name: 'Cancelar' }))
+    expect(screen.queryByText(/Remover esta aula\?/)).not.toBeInTheDocument()
+    expect(onRemove).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    const confirm = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remover aula' }))
+
+    await waitFor(() => expect(onRemove).toHaveBeenCalledWith(futureSlot))
+    const host = document.querySelector('[data-rht-toaster]')
+    expect(await within(host).findByText('Aula removida. As horas ficaram por colocar.')).toBeInTheDocument()
+    expect(onClose).toHaveBeenCalled()
+  })
+
+  it('adds the short day sentence when the answer has the SHORT_DAY notice', async () => {
+    const onRemove = vi.fn().mockResolvedValueOnce({ edit_id: 5, lesson: null, notices: ['SHORT_DAY'] })
+    renderWithProviders(
+      <LessonLogModal
+        isAdmin
+        onClose={vi.fn()}
+        onRemove={onRemove}
+        slot={futureSlot}
+        referenceDate={referenceDate}
+      />,
+      { withToaster: true },
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    fireEvent.click(within(screen.getByText(/Remover esta aula\?/).closest('.feedback-banner'))
+      .getByRole('button', { name: 'Remover aula' }))
+
+    const host = document.querySelector('[data-rht-toaster]')
+    expect(await within(host).findByText(
+      'Aula removida. As horas ficaram por colocar. O dia da turma fica curto.',
+    )).toBeInTheDocument()
+  })
+
+  it('names every class when removing a joint lesson', () => {
+    renderWithProviders(
+      <LessonLogModal
+        isAdmin
+        onClose={vi.fn()}
+        onRemove={vi.fn()}
+        slot={{
+          ...futureSlot,
+          class_infos: [
+            { id: 11, name: '10.º MKT', lesson_log_status: 'PENDING' },
+            { id: 12, name: '10.º MAS', lesson_log_status: 'PENDING' },
+          ],
+        }}
+        referenceDate={referenceDate}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+
+    expect(screen.getByText(/Remover esta aula\?/).closest('.feedback-banner'))
+      .toHaveTextContent('Sai do horário de todas as turmas: 10.º MKT, 10.º MAS.')
+  })
+
+  it('keeps a refusal inside the dialog', async () => {
+    const onRemove = vi.fn().mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: { detail: { code: 'lesson_edit_locked', message: 'Esta aula não pode ser mudada à mão.', context: { lock: 'RECORDED' } } },
+      },
+    })
+    const onClose = vi.fn()
+    renderWithProviders(
+      <LessonLogModal
+        isAdmin
+        onClose={onClose}
+        onRemove={onRemove}
+        slot={futureSlot}
+        referenceDate={referenceDate}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    fireEvent.click(within(screen.getByText(/Remover esta aula\?/).closest('.feedback-banner'))
+      .getByRole('button', { name: 'Remover aula' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Esta aula já tem registo.')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['without onRemove', {}, undefined],
+    ['for a past lesson', { starts_at: '2026-09-10T10:00:00+00:00', ends_at: '2026-09-10T11:00:00+00:00' }, vi.fn()],
+    ['recorded, even if reverted', { occurrence_id: 8, occurrence_status: 'REVOKED' }, vi.fn()],
+    ['substituted', { block_source: 'operational', operational_block_id: 3 }, vi.fn()],
+    ['completed', { lesson_log_status: 'COMPLETED' }, vi.fn()],
+  ])('does not offer Remover aula %s', (_label, overrides, onRemove) => {
+    render(
+      <LessonLogModal
+        isAdmin
+        onClose={vi.fn()}
+        {...(onRemove ? { onRemove } : {})}
+        slot={{ ...futureSlot, ...overrides }}
+        referenceDate={referenceDate}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Remover aula' })).not.toBeInTheDocument()
+  })
+
+  it('does not offer Remover aula to a teacher', () => {
+    render(
+      <LessonLogModal
+        onClose={vi.fn()}
+        onRemove={vi.fn()}
+        slot={futureSlot}
+        referenceDate={referenceDate}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Remover aula' })).not.toBeInTheDocument()
+  })
+
+  it('wraps the footer when move and remove are offered', () => {
+    render(
+      <LessonLogModal
+        isAdmin
+        onClose={vi.fn()}
+        onMove={vi.fn()}
+        onRemove={vi.fn()}
+        slot={futureSlot}
+        referenceDate={referenceDate}
+      />,
+    )
+
+    const footer = document.querySelector('.modal-footer')
+    expect(footer).toHaveClass('lesson-log-modal__footer')
+    expect(screen.getByRole('button', { name: 'Mover aula' })).toBeInTheDocument()
+  })
+})

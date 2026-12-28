@@ -228,6 +228,20 @@ export const useLessonPlaces = (lessonId, weekStart) => {
 /**
  * Mover uma aula publicada à mão.
  */
+const lessonEditQueries = [
+  'weekSchedule',
+  'lesson-places',
+  'lesson-edits',
+  'scheduler-status',
+  'scheduler-current-draft',
+  'schedule-diff',
+]
+
+function invalidateLessonEditQueries(queryClient, orgId) {
+  void invalidateOrgQueries(queryClient, orgId, lessonEditQueries)
+  void invalidatePreparationQueries(queryClient, orgId)
+}
+
 export const useMoveLesson = () => {
   const apiClient = useApiClient()
   const queryClient = useQueryClient()
@@ -236,16 +250,86 @@ export const useMoveLesson = () => {
   return useMutation({
     mutationFn: async (payload) => apiClient.post('/lesson-edits/move', payload),
     onSuccess: () => {
-      void invalidateOrgQueries(queryClient, orgId, [
-        'weekSchedule',
-        'lesson-places',
-        'lesson-edits',
-        'scheduler-status',
-        'scheduler-current-draft',
-        'schedule-diff',
-      ])
-      void invalidatePreparationQueries(queryClient, orgId)
+      invalidateLessonEditQueries(queryClient, orgId)
     },
+  })
+}
+
+/**
+ * As disciplinas com horas por dar para uma hora vazia da turma, e porquê.
+ */
+export const useClassOffers = ({ classId, date, startTime, endTime } = {}) => {
+  const apiClient = useApiClient()
+  const orgId = useOrganization().organization?.id
+  return useQuery({
+    queryKey: orgQueryKey('lesson-edits', orgId, 'offers', classId, date, startTime, endTime),
+    queryFn: async () => apiClient.get('/lesson-edits/offers', {
+      params: { class_id: classId, date, start_time: startTime, end_time: endTime },
+    }),
+    enabled: Boolean(orgId) && Boolean(classId) && Boolean(date) && Boolean(startTime) && Boolean(endTime),
+    staleTime: 0,
+  })
+}
+
+/**
+ * Criar uma aula numa hora vazia com horas por dar.
+ */
+export const useCreateLesson = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+
+  return useMutation({
+    mutationFn: async (payload) => apiClient.post('/lesson-edits/create', payload),
+    onSuccess: () => {
+      invalidateLessonEditQueries(queryClient, orgId)
+    },
+  })
+}
+
+/**
+ * Remover uma aula publicada: as horas voltam a ficar por colocar.
+ */
+export const useRemoveLesson = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+
+  return useMutation({
+    mutationFn: async (payload) => apiClient.post('/lesson-edits/remove', payload),
+    onSuccess: () => {
+      invalidateLessonEditQueries(queryClient, orgId)
+    },
+  })
+}
+
+/**
+ * Desfazer a última mudança de uma aula publicada.
+ */
+export const useUndoLessonEdit = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+
+  return useMutation({
+    mutationFn: async (editId) => apiClient.post(`/lesson-edits/${editId}/undo`),
+    onSuccess: () => {
+      invalidateLessonEditQueries(queryClient, orgId)
+    },
+  })
+}
+
+/**
+ * As últimas mudanças feitas à mão no horário publicado.
+ */
+export const useLessonEdits = (enabled = false) => {
+  const apiClient = useApiClient()
+  const orgId = useOrganization().organization?.id
+  return useQuery({
+    queryKey: orgQueryKey('lesson-edits', orgId),
+    queryFn: async () => apiClient.get('/lesson-edits'),
+    enabled: Boolean(orgId) && Boolean(enabled),
+    staleTime: 0,
   })
 }
 

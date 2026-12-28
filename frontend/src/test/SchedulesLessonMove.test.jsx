@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Schedules from '../pages/Schedules'
 import { renderWithRouter } from './testUtils'
@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   slot: null,
   places: null,
   move: vi.fn(),
+  remove: vi.fn(),
   weekRefetch: vi.fn(),
 }))
 
@@ -25,6 +26,11 @@ vi.mock('../features/scheduling/data', () => ({
   useWeekSchedule: () => ({ data: [], isFetching: false, isError: false, refetch: mocks.weekRefetch }),
   useLessonPlaces: () => ({ data: mocks.places, isLoading: false, isError: false, error: null, refetch: vi.fn() }),
   useMoveLesson: () => ({ mutateAsync: mocks.move, isPending: false }),
+  useCreateLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useRemoveLesson: () => ({ mutateAsync: mocks.remove, isPending: false }),
+  useUndoLessonEdit: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useLessonEdits: () => ({ data: [], isLoading: false, isError: false, error: null, refetch: vi.fn() }),
+  useClassOffers: () => ({ data: [], isLoading: false, isError: false, error: null, refetch: vi.fn() }),
 }))
 
 vi.mock('../features/readiness/data', () => ({
@@ -134,6 +140,7 @@ describe('Schedules move screen', () => {
     mocks.slot = slot
     mocks.places = places
     mocks.move.mockReset()
+    mocks.remove.mockReset()
     mocks.weekRefetch.mockReset()
   })
 
@@ -167,5 +174,40 @@ describe('Schedules move screen', () => {
 
     await waitFor(() => expect(mocks.move).toHaveBeenCalled())
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Mover aula' })).not.toBeInTheDocument())
+  })
+
+  it('sends the exact body when the lesson dialog removes the lesson', async () => {
+    mocks.remove.mockResolvedValue({ edit_id: 2, lesson: null, notices: [] })
+    renderWithRouter(<Schedules initialClassId="5" referenceDate={referenceDate} />, { withToaster: true })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir aula' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    const confirm = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remover aula' }))
+
+    await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith({
+      lesson_id: 11,
+      shown_starts_at: slot.starts_at,
+      shown_room_id: 3,
+    }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  })
+
+  it('loads the timetable again when the lesson changed before removing', async () => {
+    mocks.remove.mockRejectedValue({
+      response: {
+        status: 409,
+        data: { detail: { code: 'lesson_changed', message: 'Esta aula mudou entretanto.' } },
+      },
+    })
+    renderWithRouter(<Schedules initialClassId="5" referenceDate={referenceDate} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Abrir aula' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remover aula' }))
+    const confirm = screen.getByText(/Remover esta aula\?/).closest('.feedback-banner')
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Remover aula' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Esta aula mudou entretanto. O horário foi atualizado.')
+    expect(mocks.weekRefetch).toHaveBeenCalled()
   })
 })

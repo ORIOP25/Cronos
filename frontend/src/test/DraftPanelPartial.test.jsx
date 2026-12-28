@@ -549,6 +549,17 @@ describe('DraftPanel class hour rules (Phase 4 S8)', () => {
     expect(summary).toHaveTextContent('Sem aulas à sexta à tarde.')
   })
 
+  it('names the cause of a lesson removed by hand', () => {
+    renderDraft({
+      result_code: 'PARTIAL',
+      unplaced_total_minutes: 60,
+      unplaced_modules: [unplaced('REMOVED_BY_HAND', 1)],
+    })
+
+    expect(screen.getByTestId('partial-proposal-summary'))
+      .toHaveTextContent('Aula removida à mão: a turma 10A tem 1 h por colocar.')
+  })
+
   it('lists the accepted exceptions and the rules that were not met', () => {
     renderDraft(
       {
