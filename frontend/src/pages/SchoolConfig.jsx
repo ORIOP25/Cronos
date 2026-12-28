@@ -11,6 +11,7 @@ import { useOrganization } from '@clerk/react'
 import PageHeader from '../components/PageHeader'
 import ClassHoursSection from '../features/schoolConfig/ClassHoursSection'
 import LessonSwitchesSection from '../features/schoolConfig/LessonSwitchesSection'
+import FreeRoomsSection from '../features/schoolConfig/FreeRoomsSection'
 import PublicTimetableSection from '../features/schoolConfig/PublicTimetableSection'
 import SchedulePrioritiesSection from '../features/schoolConfig/SchedulePrioritiesSection'
 import RolesMeetingsSection from '../features/roles/RolesMeetingsSection'
@@ -31,6 +32,7 @@ const TAB_DEFINITIONS = [
   { key: 'priorities', label: 'Prioridades do horário', heading: 'Prioridades do horário', component: SchedulePrioritiesSection },
   { key: 'lesson-switches', label: 'Sumários e aprovação', heading: 'Sumários e aprovação de aulas', component: LessonSwitchesSection },
   { key: 'public-timetable', label: 'Horário público', heading: 'Horário público', component: PublicTimetableSection },
+  { key: 'free-rooms', label: 'Salas livres', heading: 'Salas livres', component: FreeRoomsSection },
 ]
 const TAB_KEYS = new Set(TAB_DEFINITIONS.map((tab) => tab.key))
 const DEFAULT_TAB = 'settings'

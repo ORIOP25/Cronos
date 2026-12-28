@@ -113,6 +113,20 @@ describe('App route polish', () => {
     vi.unstubAllGlobals()
   }, 20_000)
 
+  it('opens the public free rooms link signed out and signed in', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response('{}', { status: 404 }))))
+    for (const isSignedIn of [false, true]) {
+      setClerkState({ isSignedIn })
+      const { unmount } = renderAppAt('/salas-livres/publicTokenA0123456789')
+      expect(
+        await screen.findByRole('heading', { name: 'Esta ligação não está disponível.' }, { timeout: 10_000 }),
+      ).toBeInTheDocument()
+      expect(window.location.pathname).toBe('/salas-livres/publicTokenA0123456789')
+      unmount()
+    }
+    vi.unstubAllGlobals()
+  }, 20_000)
+
   it('redirects /sign-in to /login', async () => {
     renderAppAt('/sign-in')
 

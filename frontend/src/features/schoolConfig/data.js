@@ -14,6 +14,7 @@ const RESOURCES = {
   settings: 'org-settings',
   schedulePriorities: 'schedule-priorities',
   publicTimetable: 'public-timetable',
+  freeRooms: 'free-rooms',
 }
 
 const CALENDAR_DEPENDENCIES = [
@@ -155,32 +156,48 @@ export function useUpdateClassHourSettings() {
   })
 }
 
-export function usePublicTimetable() {
+function usePublicLinkSettings(resource, path) {
   const orgId = useOrganizationId()
   return useQuery({
-    queryKey: orgQueryKey(RESOURCES.publicTimetable, orgId),
+    queryKey: orgQueryKey(resource, orgId),
     enabled: Boolean(orgId),
-    queryFn: () => apiClient.get('/school/settings/public-timetable'),
+    queryFn: () => apiClient.get(path),
     ...SEMI_STATIC_OPTS,
   })
 }
 
-function usePublicTimetableMutation(mutationFn) {
+function usePublicLinkMutation(resource, mutationFn) {
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationKey: orgQueryKey(RESOURCES.publicTimetable, orgId),
+    mutationKey: orgQueryKey(resource, orgId),
     mutationFn,
-    onSuccess: (data) => queryClient.setQueryData(orgQueryKey(RESOURCES.publicTimetable, orgId), data),
+    onSuccess: (data) => queryClient.setQueryData(orgQueryKey(resource, orgId), data),
   })
 }
 
+export function usePublicTimetable() {
+  return usePublicLinkSettings(RESOURCES.publicTimetable, '/school/settings/public-timetable')
+}
+
 export function useSetPublicTimetableEnabled() {
-  return usePublicTimetableMutation((enabled) => apiClient.put('/school/settings/public-timetable', { enabled }))
+  return usePublicLinkMutation(RESOURCES.publicTimetable, (enabled) => apiClient.put('/school/settings/public-timetable', { enabled }))
 }
 
 export function useRegeneratePublicTimetable() {
-  return usePublicTimetableMutation(() => apiClient.post('/school/settings/public-timetable/regenerate'))
+  return usePublicLinkMutation(RESOURCES.publicTimetable, () => apiClient.post('/school/settings/public-timetable/regenerate'))
+}
+
+export function useFreeRooms() {
+  return usePublicLinkSettings(RESOURCES.freeRooms, '/school/settings/free-rooms')
+}
+
+export function useSetFreeRoomsEnabled() {
+  return usePublicLinkMutation(RESOURCES.freeRooms, (enabled) => apiClient.put('/school/settings/free-rooms', { enabled }))
+}
+
+export function useRegenerateFreeRooms() {
+  return usePublicLinkMutation(RESOURCES.freeRooms, () => apiClient.post('/school/settings/free-rooms/regenerate'))
 }
 
 // The switches are read from the current member, which teachers and the menu also use.

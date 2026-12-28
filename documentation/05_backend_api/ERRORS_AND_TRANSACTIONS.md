@@ -82,6 +82,8 @@ becomes `422`.
 | `lesson_edit_refused` | `409` | The edit breaks something; `context.reasons` holds the codes of `Refusal` in `domain/manual_edit.py` |
 | `lesson_edit_locked` | `409` | Nobody can edit this lesson by hand; `context.lock` is `STARTED`, `RECORDED`, `FIXED_TIME` or `OUTDATED` |
 | `lesson_edit_not_last` | `409` | Only the last edit of a lesson of the active timetable can be undone |
+| `free_rooms_unavailable` | `404` | Unknown, disabled or replaced free rooms link, or deactivated school |
+| `free_rooms_day_outside` | `422` | The chosen day is outside today to 14 days ahead |
 | `authentication_required` | `401` | Missing or invalid session |
 | `access_forbidden` | `403` | Insufficient capability or ownership |
 | `LEGAL_ACCEPTANCE_REQUIRED` | `409` | Organization must accept legal documents |

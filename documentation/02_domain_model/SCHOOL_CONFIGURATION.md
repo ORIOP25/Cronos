@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This document describes school-year settings, schedule priorities, the public class timetable link, lunch rules, calendar events, rooms, and timeslot generation.
+This document describes school-year settings, schedule priorities, the public class timetable link, the free rooms link, lunch rules, calendar events, rooms, and timeslot generation.
 
 ## Intended Reader
 
@@ -223,6 +223,8 @@ Turning it on the first time creates a secret link `/horario/{token}`; turning i
 **Gerar novo link** asks for confirmation and replaces the link at once: the old one stops working.
 The switch is not scheduler state: it never makes a proposal stale. Deactivating the school turns the link off.
 The rules live in the [Tech Spec — Horário público das turmas](PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md); the tab is `frontend/src/features/schoolConfig/PublicTimetableSection.jsx`.
+
+The **Salas livres** tab sits right after the public timetable. It uses the same link controls and its own secret link `/salas-livres/{token}`. It starts off; turning it on creates its own token, and **Gerar novo link** replaces it. The page text is: "Uma página sem conta mostra as salas livres de cada dia. Não mostra turmas, professores nem disciplinas." The link is separate from the public class timetable: one token never opens the other page. A room that a rule forbids only to some teachers, classes, subjects or courses stays in the list. This switch is not scheduler state. Deactivating the school turns both links off. The shared section is `frontend/src/features/schoolConfig/PublicLinkSection.jsx`; the tabs are `PublicTimetableSection.jsx` and `FreeRoomsSection.jsx`.
 
 ## Sumários e aprovação de aulas
 

@@ -174,14 +174,14 @@ async def replace_class_hour_settings(
     )
 
 
-def _require_public_timetable(
-    public_timetable: schemas.PublicTimetableSettingsRead | None,
+def _require_link_settings(
+    settings: schemas.PublicTimetableSettingsRead | None,
 ) -> schemas.PublicTimetableSettingsRead:
-    if public_timetable is None:
+    if settings is None:
         raise AppError(
             kind="not_found", code="settings_not_found", detail=settings_service.SETTINGS_NOT_FOUND
         )
-    return public_timetable
+    return settings
 
 
 @router.get(
@@ -192,7 +192,7 @@ async def get_public_timetable(
     db: deps.DbSession,
     current_user: deps.AdminActor,
 ) -> schemas.PublicTimetableSettingsRead:
-    return _require_public_timetable(
+    return _require_link_settings(
         await settings_service.get_public_timetable(db, current_user.organization_id)
     )
 
@@ -206,7 +206,7 @@ async def update_public_timetable(
     db: deps.DbSession,
     current_user: deps.AdminActor,
 ) -> schemas.PublicTimetableSettingsRead:
-    return _require_public_timetable(
+    return _require_link_settings(
         await settings_service.set_public_timetable_enabled(
             db, current_user.organization_id, payload.enabled
         )
@@ -221,8 +221,50 @@ async def regenerate_public_timetable(
     db: deps.DbSession,
     current_user: deps.AdminActor,
 ) -> schemas.PublicTimetableSettingsRead:
-    return _require_public_timetable(
+    return _require_link_settings(
         await settings_service.regenerate_public_timetable_token(db, current_user.organization_id)
+    )
+
+
+@router.get(
+    "/settings/free-rooms",
+    summary="Obter o estado do link das salas livres",
+)
+async def get_free_rooms_settings(
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.PublicTimetableSettingsRead:
+    return _require_link_settings(
+        await settings_service.get_free_rooms(db, current_user.organization_id)
+    )
+
+
+@router.put(
+    "/settings/free-rooms",
+    summary="Ligar ou desligar o link das salas livres",
+)
+async def update_free_rooms_settings(
+    payload: schemas.PublicTimetableSettingsUpdate,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.PublicTimetableSettingsRead:
+    return _require_link_settings(
+        await settings_service.set_free_rooms_enabled(
+            db, current_user.organization_id, payload.enabled
+        )
+    )
+
+
+@router.post(
+    "/settings/free-rooms/regenerate",
+    summary="Gerar um novo link para as salas livres",
+)
+async def regenerate_free_rooms_settings(
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> schemas.PublicTimetableSettingsRead:
+    return _require_link_settings(
+        await settings_service.regenerate_free_rooms_token(db, current_user.organization_id)
     )
 
 

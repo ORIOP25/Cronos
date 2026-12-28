@@ -36,8 +36,8 @@ const APPLICATION_ROUTES = new Set([
 ])
 
 const AUTH_ROUTE_PATTERN = /^\/(?:login|register|sign-in|sign-up)(?:\/.*)?$/
-// The public class timetable is reachable by its secret link only; never index it.
-const PUBLIC_TIMETABLE_ROUTE_PATTERN = /^\/horario\/[A-Za-z0-9_-]{16,64}$/
+// The public class timetable and free rooms pages are reachable by their secret links only; never index them.
+const PUBLIC_TIMETABLE_ROUTE_PATTERN = /^\/(?:horario|salas-livres)\/[A-Za-z0-9_-]{16,64}$/
 const COURSE_ROUTE_PATTERNS = [
   /^\/courses\/[^/]+$/,
   /^\/courses\/[^/]+\/classes\/[^/]+$/,

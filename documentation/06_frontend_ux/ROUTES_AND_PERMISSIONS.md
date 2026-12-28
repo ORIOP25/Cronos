@@ -28,6 +28,7 @@ Read [Members and Access](../02_domain_model/MEMBERS_AND_ACCESS.md).
 | `/recuperar-palavra-passe` | `ForgotPasswordPage.jsx` | Public | Password recovery view |
 | `/sign-in/*`, `/sign-up/*` | Redirect | Public | Redirect to `/login` or `/register` |
 | `/horario/:token` | `PublicTimetable.jsx` | Public (also when signed in) | Read-only class timetable behind a school's secret link; `noindex`. See the [Tech Spec — Horário público das turmas](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md) |
+| `/salas-livres/:token` | `FreeRooms.jsx` | Public (also when signed in) | Read-only free rooms of each day behind a school's secret link; `noindex` |
 | `/foundation/waiting` | `FoundationWaiting.jsx` | Signed in | Waiting view for members who cannot manage the foundation |
 | `/foundation` | `Foundation.jsx` | Foundation founder | Organization setup wizard |
 | `/guide` | `Guide.jsx` | Admin | Optional tutorial guide |

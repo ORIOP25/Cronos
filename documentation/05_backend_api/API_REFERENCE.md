@@ -59,6 +59,7 @@ Stable route families keep frontend features and provider webhooks independent f
 | `POST` | `/api/v1/client-errors` | Public; body limit 4 KiB |
 | `GET` | `/api/v1/public/timetables/{token}` | Public; secret link of one school |
 | `GET` | `/api/v1/public/timetables/{token}/week` | Public; secret link of one school |
+| `GET` | `/api/v1/public/free-rooms/{token}?day=YYYY-MM-DD` | Public; secret link of one school |
 | `POST` | `/api/v1/session/bootstrap` | Signed in |
 | `GET` | `/api/v1/foundation/status` | Signed in |
 | `GET` | `/api/v1/foundation/draft` | Foundation admin |
@@ -170,6 +171,8 @@ The `class_availability`, `teacher_availability` and `teacher_presence` resource
 | `GET` / `PUT` | `/api/v1/school/settings/schedule-priorities` | Admin |
 | `GET` / `PUT` | `/api/v1/school/settings/public-timetable` | Admin |
 | `POST` | `/api/v1/school/settings/public-timetable/regenerate` | Admin |
+| `GET` / `PUT` | `/api/v1/school/settings/free-rooms` | Admin |
+| `POST` | `/api/v1/school/settings/free-rooms/regenerate` | Admin |
 | `POST` | `/api/v1/school/settings/soft-reset` | Admin |
 | `GET` / `POST` | `/api/v1/school/grid-settings/` | Admin |
 | `POST` | `/api/v1/school/grid-settings/regenerate` | Admin |
@@ -190,6 +193,8 @@ Schedule-priority settings return the 11 levels the school chooses and their rec
 Each `affected_availabilities` entry of `POST /school/grid-changes/preview` includes a `classes` list.
 The public timetable settings return `{enabled, token}`. Turning the link on the first time creates a 22-character token; turning it off keeps it, and `regenerate` replaces it. These writes are not scheduler state.
 The public routes resolve the token with `app_security.resolve_public_timetable_organization`, then read under that school's tenant context. An unknown, disabled or replaced token, or a deactivated school, returns `404 public_timetable_unavailable`; a class of another school or an archived class returns `404 public_class_not_found`. The week lists only the approved version, and each item carries only the date, day of week, times, subject (id and name), room and `status` (`SCHEDULED` or `CANCELLED`); a group lesson also sets `group_lesson` true. See the [Tech Spec — Horário público das turmas](../02_domain_model/PUBLIC_CLASS_TIMETABLE_TECH_SPEC.md).
+
+The free rooms settings have the same `{enabled, token}` shape and the same off/regenerate rules, with their own token. `GET /api/v1/public/free-rooms/{token}?day=YYYY-MM-DD` resolves the token with `app_security.resolve_free_rooms_organization` under the same security; an unknown, disabled or replaced token, or a deactivated school, returns `404 free_rooms_unavailable`. The optional `day` defaults to the school's today and must be today to 14 days ahead, otherwise `422 free_rooms_day_outside`. The answer is `{school_name, today, last_day, day, state, buildings}` with `state` `OPEN`, `NO_LESSONS`, or `NO_SCHEDULE`; when not `OPEN`, `buildings` is empty. Each building (only those with `has_own_grid`, in `sort_order`) carries rooms (not archived, natural name order) with `capacity`, `computers`, and `free` intervals (`HH:MM`). Busy hours come from the active version lessons (except withdrawn logs, `GAP` decisions, and substituted lessons replaced by an active block), active V1 operational blocks, published group lessons, and rules that close the room. The answer carries no internal identifier and no teacher, class, subject, or group name.
 
 ### Buildings, room types and roles
 
@@ -527,6 +532,7 @@ storage fails. Endpoint-specific limits are:
 | `GET /api/v1/schedule/week` | `60/minute` and `600/hour` |
 | `GET /api/v1/schedule/me/horizon` | `300/hour` |
 | `GET /api/v1/public/timetables/{token}` and `.../week` | `300/minute` (a school can share one IP) |
+| `GET /api/v1/public/free-rooms/{token}` | `300/minute` (a school can share one IP) |
 
 `GET /api/v1/health` is rate-limit exempt.
 

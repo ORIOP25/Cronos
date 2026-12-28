@@ -1916,6 +1916,42 @@ class PublicWeekSlotRead(BaseModel):
     status: Literal["SCHEDULED", "CANCELLED"]
 
 
+class FreeRoomsIntervalRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    start_time: str
+    end_time: str
+
+
+class FreeRoomsRoomRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    capacity: int
+    computers: int
+    free: list[FreeRoomsIntervalRead]
+
+
+class FreeRoomsBuildingRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    rooms: list[FreeRoomsRoomRead]
+
+
+class FreeRoomsRead(BaseModel):
+    """Public, login-free free rooms of one school on one day."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    school_name: str
+    today: date
+    last_day: date
+    day: date
+    state: Literal["OPEN", "NO_LESSONS", "NO_SCHEDULE"]
+    buildings: list[FreeRoomsBuildingRead]
+
+
 class OrganizationGridSettingsUpsert(BaseModel):
     lunch_window_start: time | None = Field(None, description=DESC_LUNCH_START)
     lunch_window_end: time | None = Field(None, description=DESC_LUNCH_END)

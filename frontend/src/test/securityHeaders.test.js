@@ -30,7 +30,8 @@ describe('production browser boundary', () => {
       expect(config).toContain('try_files $uri $uri.html =404;')
       expect(config.match(/try_files \/index\.html =404;/g)).toHaveLength(1)
       expect(config.match(/try_files \/app-shell\.html =404;/g)).toHaveLength(6)
-      expect(config).toContain('location ~ "^/horario/[A-Za-z0-9_-]{16,64}$"')
+      expect(config).toContain('location ~ "^/(?:horario|salas-livres)/[A-Za-z0-9_-]{16,64}$"')
+      expect(config).toContain('"~^/(?:horario|salas-livres)/[A-Za-z0-9_-]{16,64}(?:\\?|$)" "noindex, nofollow";')
       expect(config).toContain('add_header X-Robots-Tag $robots_tag always;')
       expect(config).toContain('"noindex, nofollow"')
       expect(config).toContain('text/markdown')
@@ -47,6 +48,8 @@ describe('production browser boundary', () => {
     expect(worker).toContain("'X-Content-Type-Options'")
     expect(worker).toContain("'Referrer-Policy'")
     expect(worker).toContain("'Permissions-Policy'")
+    expect(worker).toContain('const PUBLIC_TIMETABLE_ROUTE_PATTERN = /^\\/(?:horario|salas-livres)\\/[A-Za-z0-9_-]{16,64}$/')
+    expect(worker.match(/PUBLIC_TIMETABLE_ROUTE_PATTERN\.test\(/g)).toHaveLength(2)
   })
 
   it('declares cache policy by asset class', () => {

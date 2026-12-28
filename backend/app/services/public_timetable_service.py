@@ -10,6 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
+from app.core.text import has_nul_byte
 from app.db.tenant import set_async_tenant_context
 from app.scheduler.domain.public_timetable import public_week_slots
 from app.scheduler.infrastructure import operations
@@ -25,6 +26,8 @@ class PublicClassNotFound(Exception):
 
 
 async def _school_for(db: AsyncSession, token: str) -> int:
+    if has_nul_byte(token):
+        raise PublicTimetableUnavailable
     organization_id = await db.scalar(
         text("SELECT app_security.resolve_public_timetable_organization(:token)"),
         {"token": token},
