@@ -19,6 +19,8 @@ import {
   useCommitBulkImport,
   useCommitSchoolWorkbook,
   useValidateAvailabilityProposals,
+  useValidateBulkImport,
+  useValidateSchoolWorkbook,
 } from '../features/imports/data'
 
 function createHarness() {
@@ -155,6 +157,30 @@ describe('availability proposals workbook hooks', () => {
       file: { filename: 'propostas.xlsx', content_base64: 'eA==' },
       answers,
     })
+  })
+
+  it('keeps import mutation inputs and results only while the hook is mounted', async () => {
+    const cases = [
+      [useValidateBulkImport, () => ({ rooms: new File(['x'], 'salas.csv', { type: 'text/csv' }) })],
+      [useCommitBulkImport, () => ({ rooms: new File(['x'], 'salas.csv', { type: 'text/csv' }) })],
+      [useValidateSchoolWorkbook, () => ({ file: new File(['x'], 'plano.xlsx'), answers: {} })],
+      [useCommitSchoolWorkbook, () => ({ file: new File(['x'], 'plano.xlsx'), answers: {} })],
+      [useValidateAvailabilityProposals, () => ({ file: new File(['x'], 'propostas.xlsx'), answers: [] })],
+      [useCommitAvailabilityProposals, () => ({ file: new File(['x'], 'propostas.xlsx'), answers: [] })],
+    ]
+
+    for (const [hook, variables] of cases) {
+      apiClient.post.mockResolvedValue({})
+      const { queryClient, wrapper } = createHarness()
+      const mutation = renderHook(() => hook(), { wrapper })
+
+      await act(() => mutation.result.current.mutateAsync(variables()))
+
+      const entries = queryClient.getMutationCache().getAll()
+      expect(entries, hook.name).toHaveLength(1)
+      expect(entries[0].options.gcTime, hook.name).toBe(0)
+      mutation.unmount()
+    }
   })
 
   it('commits and invalidates availability, members, readiness and scheduler queries', async () => {

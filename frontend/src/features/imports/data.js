@@ -414,6 +414,7 @@ export function useValidateBulkImport() {
   const apiClient = useApiClient()
   return useMutation({
     mutationFn: async (files) => apiClient.post('/imports/validate', { files: await filesToPayload(files) }),
+    gcTime: 0,
   })
 }
 
@@ -424,6 +425,7 @@ export function useCommitBulkImport() {
   return useMutation({
     mutationFn: async (files) => apiClient.post('/imports/commit', { files: await filesToPayload(files) }),
     onSuccess: () => invalidateImports(queryClient, orgId),
+    gcTime: 0,
   })
 }
 
@@ -451,6 +453,7 @@ export function useValidateSchoolWorkbook() {
   const apiClient = useApiClient()
   return useMutation({
     mutationFn: async ({ file, answers }) => apiClient.post('/imports/workbook/validate', await schoolWorkbookBody(file, answers)),
+    gcTime: 0,
   })
 }
 
@@ -464,6 +467,7 @@ export function useCommitSchoolWorkbook() {
       invalidateOrgQueries(queryClient, orgId, WORKBOOK_INVALIDATIONS),
       invalidatePreparationQueries(queryClient, orgId),
     ]),
+    gcTime: 0,
   })
 }
 
@@ -476,6 +480,7 @@ export function useValidateAvailabilityProposals() {
   const apiClient = useApiClient()
   return useMutation({
     mutationFn: async ({ file, answers }) => apiClient.post('/imports/availability-proposals/validate', await availabilityProposalBody(file, answers)),
+    gcTime: 0,
   })
 }
 
@@ -489,5 +494,6 @@ export function useCommitAvailabilityProposals() {
       invalidateOrgQueries(queryClient, orgId, WORKBOOK_INVALIDATIONS),
       invalidatePreparationQueries(queryClient, orgId),
     ]),
+    gcTime: 0,
   })
 }

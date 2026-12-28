@@ -423,6 +423,57 @@ function shortfallText({ sentence, missing_minutes: minutes }) {
   return `${sentence}${stop} ${minutes === 60 ? 'Falta' : 'Faltam'} ${exceptionHours(minutes)}.`
 }
 
+// Only mounted while the panel is open, so closing it releases the diff query.
+function DraftDiff({ proposalId }) {
+  const { data: diff, isLoading } = useScheduleDiff(proposalId, true)
+  const isFirstGeneration = diff?.is_first_generation === true
+  const summaries = useMemo(() => changeSummary(diff), [diff])
+
+  return (
+    <div className="mt-3">
+      {isLoading ? <CSpinner size="sm" /> : (
+        <>
+          <div className="d-flex flex-wrap gap-2 mb-2">
+            {isFirstGeneration && (
+              <CBadge color="light" textColor="dark">
+                Primeiro horário completo
+              </CBadge>
+            )}
+            {summaries.map(summary => (
+              <CBadge color="light" textColor="dark" key={summary}>{summary}</CBadge>
+            ))}
+            {Number(diff?.counts?.modular_updates || 0) > 0 && (
+              <CBadge color="light" textColor="dark">
+                Previsão modular atualizada: {diff.counts.modular_updates}
+              </CBadge>
+            )}
+          </div>
+          <div className="d-flex flex-column gap-2">
+            {lessonChanges(diff).map(row => (
+              <div key={row.key} className="small border-top pt-2">
+                <strong>{CHANGE_LABELS[row.change_type] || 'Alteração'}</strong>
+                {' · '}{row.name}
+                {row.before?.date && row.after?.date && row.before.date !== row.after.date
+                  ? <span className="text-muted"> · {row.before.date} → {row.after.date}</span>
+                  : null}
+                {Array.isArray(row.joint_class_ids) && row.joint_class_ids.length > 0 && (
+                  <CBadge color="info" className="ms-1">Conjunta</CBadge>
+                )}
+              </div>
+            ))}
+            {(diff?.modular || []).slice(0, 20).map(row => (
+              <div key={`modular-${row.lesson_id}`} className="small border-top pt-2">
+                <strong>Previsão modular</strong>
+                {' · '}Turma {row.class_id} · Disciplina {row.subject_id}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 // A school year can bring hundreds of rows: closed by default and scrollable when open.
 function ProposalList({ testId, title, rows, note }) {
   if (rows.length === 0) return null
@@ -457,15 +508,12 @@ const DraftPanel = ({
 }) => {
   const [showDiff, setShowDiff] = useState(false)
   const proposalId = draft.proposal_id
-  const { data: diff, isLoading } = useScheduleDiff(proposalId, showDiff)
   const metrics = draft.metrics || {}
   const prioritySummary = metrics.priority_summary
   const quality = draft.quality_summary || {}
   const certifiedStages = Number(quality.certified_stages ?? 0)
   const totalStages = Number(quality.total_stages ?? 0)
   const isWorking = isApproving || isRejecting
-  const isFirstGeneration = diff?.is_first_generation === true
-  const summaries = useMemo(() => changeSummary(diff), [diff])
   const stale = draft.is_stale || draft.status === 'STALE'
   const canApprove = allowApprove && draft.can_approve && !stale
   const unplacedTotalMinutes = Number(draft.unplaced_total_minutes ?? 0)
@@ -627,49 +675,7 @@ const DraftPanel = ({
             {showDiff ? 'Ocultar alterações' : 'Ver alterações'}
           </CButton>
 
-          {showDiff && (
-            <div className="mt-3">
-              {isLoading ? <CSpinner size="sm" /> : (
-                <>
-                  <div className="d-flex flex-wrap gap-2 mb-2">
-                    {isFirstGeneration && (
-                      <CBadge color="light" textColor="dark">
-                        Primeiro horário completo
-                      </CBadge>
-                    )}
-                    {summaries.map(summary => (
-                      <CBadge color="light" textColor="dark" key={summary}>{summary}</CBadge>
-                    ))}
-                    {Number(diff?.counts?.modular_updates || 0) > 0 && (
-                      <CBadge color="light" textColor="dark">
-                        Previsão modular atualizada: {diff.counts.modular_updates}
-                      </CBadge>
-                    )}
-                  </div>
-                  <div className="d-flex flex-column gap-2">
-                    {lessonChanges(diff).map(row => (
-                      <div key={row.key} className="small border-top pt-2">
-                        <strong>{CHANGE_LABELS[row.change_type] || 'Alteração'}</strong>
-                        {' · '}{row.name}
-                        {row.before?.date && row.after?.date && row.before.date !== row.after.date
-                          ? <span className="text-muted"> · {row.before.date} → {row.after.date}</span>
-                          : null}
-                        {Array.isArray(row.joint_class_ids) && row.joint_class_ids.length > 0 && (
-                          <CBadge color="info" className="ms-1">Conjunta</CBadge>
-                        )}
-                      </div>
-                    ))}
-                    {(diff?.modular || []).slice(0, 20).map(row => (
-                      <div key={`modular-${row.lesson_id}`} className="small border-top pt-2">
-                        <strong>Previsão modular</strong>
-                        {' · '}Turma {row.class_id} · Disciplina {row.subject_id}
-                      </div>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
+          {showDiff && <DraftDiff proposalId={proposalId} />}
         </div>
 
         <div className="d-flex gap-2 ms-auto">

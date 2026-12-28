@@ -95,7 +95,7 @@ describe('DraftPanel', () => {
     expect(screen.getByText('Proposta pendente')).toBeInTheDocument()
     expect(screen.getByText('Atualização do horário')).toBeInTheDocument()
     expect(screen.getByText('3')).toBeInTheDocument()
-    expect(useScheduleDiff).toHaveBeenLastCalledWith(42, false)
+    expect(useScheduleDiff).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Aprovar' }))
     expect(onApprove).toHaveBeenCalledWith(42)
@@ -111,6 +111,8 @@ describe('DraftPanel', () => {
         isRejecting={false}
       />
     )
+
+    expect(useScheduleDiff).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Ver alterações' }))
 
