@@ -22,6 +22,8 @@ The API stores one lesson log for the block target and updates progress evidence
 The planned block and execution record have different meanings.
 Separating them preserves schedule history and supports occurrence decisions.
 
+To change where or when a published lesson happens, see [Edits by Hand](EDITS_BY_HAND.md).
+
 ## Components and Ownership
 
 | Responsibility | Implementation |
