@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.scheduler.domain.calendar import Period, normalize_period
 from app.scheduler.domain.debt import RecoveryAllocation
+from app.scheduler.domain.demand import ModuleCredit
+from app.scheduler.domain.planned_credit import HandSetHours
 from app.scheduler.domain.priorities import PriorityWeights
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice, UnplacedModule
 from app.scheduler.domain.role_capacity import (
@@ -263,33 +265,30 @@ def _validate_protected_chronology(
 
 def split_consumed_lessons(
     lessons: Sequence[ScheduledLesson],
+    assignments: Mapping[int, Assignment],
     executed: Mapping[int, Mapping[int, int]],
-    adjusted_at: Mapping[int, datetime],
+    hand_set: HandSetHours,
 ) -> tuple[tuple[ScheduledLesson, ...], tuple[ScheduledLesson, ...]]:
-    """Split past unlogged lessons into ``(consumed, active)`` against executed minutes.
+    """Split past unlogged lessons into ``(consumed, active)``.
 
-    Only hours that a person set by hand after the lesson (``adjusted_at``, by unit) can
-    stand for it. The other minutes belong to another lesson: to one with a log, or to a
-    substitution that is planned. A partially covered lesson stays active so uncredited
-    overflow and reprojection handle it cleanly.
+    Only the hours that a person wrote by hand after a lesson hold it. The other minutes
+    belong to another lesson: to one with a log, or to a substitution that is planned.
 
-    ponytail: before an adjustment of its subject, any executed minute covers a lesson.
-    The ledger does not say which lesson the hours of an adjustment stand for.
+    ponytail: a lesson of two modules is in the total when either of them was written.
     """
     consumed: list[ScheduledLesson] = []
     active: list[ScheduledLesson] = []
     for lesson in lessons:
-        done = executed.get(lesson.assignment_id, {})
-        moment = adjusted_at.get(lesson.assignment_id)
-        covered = (
-            moment is not None
-            and lesson.period.start_utc <= moment
-            and all(
-                slice_.offset_minutes + slice_.credit_minutes <= done.get(slice_.module_id, 0)
-                for slice_ in lesson.slices
-            )
+        assignment = assignments.get(lesson.assignment_id)
+        held = assignment is not None and hand_set.include_lesson(
+            assignment.class_ids,
+            assignment.modules,
+            executed.get(lesson.assignment_id, {}),
+            [ModuleCredit(row.module_id, row.credit_minutes) for row in lesson.slices],
+            lesson.period.end_utc,
+            str(lesson.lesson_id),
         )
-        (consumed if covered else active).append(lesson)
+        (consumed if held else active).append(lesson)
     return tuple(consumed), tuple(active)
 
 

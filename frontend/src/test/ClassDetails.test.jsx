@@ -167,6 +167,7 @@ describe('ClassDetails composition', () => {
     expect(zeta).toHaveAttribute('open')
     const hours = within(zeta).getAllByRole('spinbutton')
     expect(hours).toHaveLength(2)
+    expect(hours[0]).toHaveAccessibleDescription(/Inclua as aulas que ainda não têm sumário/)
     expect(hours[0]).toHaveValue(null)
     expect(hours[1]).toHaveValue(25)
     fireEvent.change(hours[0], { target: { value: '10' } })

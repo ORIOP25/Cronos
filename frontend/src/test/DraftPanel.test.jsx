@@ -50,6 +50,14 @@ describe('DraftPanel', () => {
     }))
   })
 
+  it('names the subject and the day of a lesson with no hours left', () => {
+    render(<DraftPanel draft={{ ...proposal, exceptions: [{ kind: 'EXTRA_LESSON', class_id: 7, day: '2026-09-15', minutes: 60, subject_name: 'Inglês' }] }} onApprove={vi.fn()} onReject={vi.fn()} />)
+
+    expect(screen.getByTestId('proposal-exceptions')).toHaveTextContent(
+      /Turma 7, .*15.*: 1 hora a mais de Inglês, a disciplina já tem todas as horas\. A aula mantém-se e não conta horas/,
+    )
+  })
+
   it('keeps priority analysis collapsed while warnings and approval controls remain visible', () => {
     render(<DraftPanel draft={{ ...proposal, metrics: { ...proposal.metrics, excess_days: 2, priorities_followed: false, priority_summary: { proposal: { teacher_gaps: 60 } } } }} onApprove={vi.fn()} onReject={vi.fn()} />)
     const summary = screen.getByText('Análise das prioridades')

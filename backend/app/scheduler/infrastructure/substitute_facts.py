@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from zoneinfo import ZoneInfo
 
@@ -23,7 +23,9 @@ from app.scheduler.domain.calendar import (
     INTERNSHIP_FLOW_EVENT_TYPE,
     Period,
     event_dates,
+    grid_dates,
     normalize_period,
+    protected_grid_dates,
 )
 from app.scheduler.domain.candidate import (
     ClassBuildingDayRule,
@@ -56,11 +58,16 @@ from app.scheduler.infrastructure.models import (
     LESSON_TEACHER_ID,
     CurricularAssignment,
     SchedulerLessonLogV1,
+    SchedulerLessonSliceV1,
     SchedulerLessonV1,
     SchedulerVersionUnplacedV1,
     SchedulerVersionV1,
 )
-from app.scheduler.infrastructure.progress import load_open_debt, load_planning_requirements
+from app.scheduler.infrastructure.progress import (
+    load_hand_set_hours,
+    load_open_debt,
+    load_planning_requirements,
+)
 from app.scheduler.infrastructure.rule_translation import (
     LessonScope,
     RuleScope,
@@ -73,6 +80,7 @@ from app.scheduler.infrastructure.snapshot import (
     lesson_not_taught,
     load_block_shapes,
     load_shared_room_ids,
+    stability_window,
 )
 from app.scheduler.infrastructure.steady_reads import steady
 
@@ -222,6 +230,8 @@ class LessonFacts:
     planning: Mapping[int, tuple[ModuleRequirement, ...]]
     executed: Mapping[int, Mapping[int, int]]
     progress: Mapping[int, Mapping[int, int]]
+    # The progress once the lessons that the next generation cannot move are given too.
+    booked_progress: Mapping[int, Mapping[int, int]]
     earlier_lessons: Mapping[int, tuple[FutureLesson, ...]]
     lesson_future: FutureLesson | None
     joint_group_containing: Mapping[tuple[int, int], int | None]
@@ -721,6 +731,77 @@ async def _planned_substitutions(
     return dict(planned)
 
 
+async def _booked_minutes(
+    db: AsyncSession,
+    organization_id: int,
+    context: tuple[models.SchedulerSchoolYear, SchedulerVersionV1, ZoneInfo],
+    school_facts: SchoolFacts,
+    replaced_key: str,
+    class_by_assignment: Mapping[int, int],
+    now_utc: datetime,
+) -> dict[int, int]:
+    """Minutes of the published lessons that the next generation cannot take away.
+
+    They are the lessons already given that nobody logged and those of the protected days.
+    """
+    year, version, zone = context
+    if not class_by_assignment:
+        return {}
+    today = now_utc.astimezone(zone).date()
+    weekdays = {row.day_of_week for row in school_facts.timeslots}
+    days = grid_dates(year.start_date, year.hard_end_date, weekdays) if weekdays else ()
+    window = protected_grid_dates(days, today, await stability_window(db, organization_id))
+    logged = (
+        select(SchedulerLessonLogV1.id)
+        .where(
+            SchedulerLessonLogV1.organization_id == organization_id,
+            SchedulerLessonLogV1.status.in_(("COMPLETED", "OCCURRENCE")),
+            or_(
+                SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.id,
+                SchedulerLessonLogV1.lesson_id == SchedulerLessonV1.source_lesson_id,
+            ),
+        )
+        .exists()
+    )
+    rows = (
+        await db.execute(
+            select(
+                SchedulerLessonV1.assignment_id,
+                SchedulerLessonV1.credit_minutes,
+                SchedulerLessonV1.ends_at,
+                SchedulerLessonV1.stable_key,
+                func.array_agg(SchedulerLessonSliceV1.module_id),
+            )
+            .outerjoin(
+                SchedulerLessonSliceV1, SchedulerLessonSliceV1.lesson_id == SchedulerLessonV1.id
+            )
+            .where(
+                SchedulerLessonV1.organization_id == organization_id,
+                SchedulerLessonV1.version_id == version.id,
+                SchedulerLessonV1.assignment_id.in_(class_by_assignment),
+                SchedulerLessonV1.stable_key != replaced_key,
+                or_(
+                    SchedulerLessonV1.starts_at <= now_utc,
+                    SchedulerLessonV1.school_date.in_(window),
+                ),
+                ~logged,
+            )
+            .group_by(SchedulerLessonV1.id)
+        )
+    ).all()
+    booked: dict[int, int] = defaultdict(int)
+    if not rows:
+        return booked
+    hand_set = await load_hand_set_hours(
+        db, organization_id, year.id, set(class_by_assignment.values())
+    )
+    for assignment_id, credit_minutes, ends_at, stable_key, module_ids in rows:
+        class_id = class_by_assignment[assignment_id]
+        if not hand_set.include([class_id], module_ids, ends_at, stable_key):
+            booked[assignment_id] += credit_minutes
+    return booked
+
+
 async def load_earlier_lessons(
     db: AsyncSession,
     organization_id: int,
@@ -822,6 +903,8 @@ async def load_lesson_facts(
     lesson: SchedulerLessonV1 | None,
     item: Mapping,
     candidates: Sequence[tuple[int, int]],
+    *,
+    now_utc: datetime | None = None,
 ) -> LessonFacts:
     """The week, the lesson and the candidates.
 
@@ -840,6 +923,7 @@ async def load_lesson_facts(
             planning={},
             executed={},
             progress={},
+            booked_progress={},
             earlier_lessons={},
             lesson_future=None,
             joint_group_containing={},
@@ -1183,6 +1267,21 @@ async def load_lesson_facts(
             modules,
             executed.get(assignment_id, {}),
             sum(row.credit_minutes for row in planned.get(assignment_id, ())),
+        )
+        for assignment_id, modules in planning.items()
+    }
+    booked = await _booked_minutes(
+        db,
+        organization_id,
+        context,
+        school_facts,
+        lesson.stable_key,
+        {row.id: row.class_id for rows in assignment_facts.values() for row in rows},
+        now_utc or datetime.now(UTC),
+    )
+    booked_progress = {
+        assignment_id: progress_after(
+            modules, progress[assignment_id], booked.get(assignment_id, 0)
         )
         for assignment_id, modules in planning.items()
     }
@@ -1652,6 +1751,7 @@ async def load_lesson_facts(
         planning=planning,
         executed=executed,
         progress=progress,
+        booked_progress=booked_progress,
         earlier_lessons=earlier_lessons,
         lesson_future=lesson_future,
         joint_group_containing=joint_group_containing,

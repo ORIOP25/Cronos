@@ -24,9 +24,10 @@ from app.scheduler.domain.demand import (
     ModuleCredit,
     frontier_credit,
     joint_frontier_credit,
+    joint_progress,
 )
 from app.scheduler.domain.lesson_time import execution_allowed
-from app.scheduler.domain.planned_credit import credits_that_fit
+from app.scheduler.domain.planned_credit import HandSetHours, credits_that_fit
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.group_lessons import StoredGroupLesson, read_group_lessons
 from app.scheduler.infrastructure.models import (
@@ -40,9 +41,12 @@ from app.scheduler.infrastructure.models import (
     SchedulerVersionV1,
 )
 from app.scheduler.infrastructure.progress import (
+    LESSON_LOG_PREFIX,
     MANUAL_ADJUST_PREFIX,
+    SUBSTITUTION_PREFIX,
     load_executed_minutes,
     load_execution_entries,
+    load_hand_set_hours,
     load_late_room,
     load_open_debt,
     load_planning_requirements,
@@ -52,9 +56,9 @@ from app.scheduler.infrastructure.progress import (
 from app.scheduler.infrastructure.steady_reads import steady
 from app.services import grid_version_service
 
-LESSON_LOG_ORIGIN = "lesson-log:{lesson_id}"
+LESSON_LOG_ORIGIN = f"{LESSON_LOG_PREFIX}{{lesson_id}}"
 LESSON_OCCURRENCE_ORIGIN = "lesson-occurrence:{lesson_id}"
-SUBSTITUTION_ORIGIN = "substitution:{occurrence_id}:{teacher_id}"
+SUBSTITUTION_ORIGIN = f"{SUBSTITUTION_PREFIX}{{occurrence_id}}:{{teacher_id}}"
 SUBSTITUTION_LIKE = "substitution:{occurrence_id}:%"
 # Note stored on the occurrence of a class that missed a joint lesson (J12).
 JOINT_ABSENT_NOTE = "Turma ausente"
@@ -1243,41 +1247,57 @@ async def _completion_credits(
     progress once, identically for every present class, while a deficit (``D``)
     lesson keeps its per-class frontier. Already logged credits are untouched.
     A module that moved to another teacher after publication still takes its slice
-    while the class has hours left in it (W07). ``credit_what_fits`` credits only what
-    the modules can still take, possibly nothing, instead of refusing the lesson.
+    while the class has hours left in it (W07). A lesson beyond the last hour of its
+    subject credits what the modules can still take, possibly nothing. A lesson that no
+    planned module can hold is refused, unless ``credit_what_fits``. A lesson that the
+    hours written by hand already hold credits nothing.
     """
     present_rows = [row for row in siblings if class_by_lesson[row.id] in present_classes]
     if not present_rows:
         return {}
     assignment_ids = [sibling_contexts[row.id].assignment.id for row in present_rows]
     planning, executed = await load_planning_requirements(db, organization_id, assignment_ids)
-    if credit_what_fits:
-        late = await load_late_room(db, organization_id, assignment_ids)
-        return {
-            row.id: credits_that_fit(
-                planning.get(sibling_contexts[row.id].assignment.id, ()),
-                executed.get(sibling_contexts[row.id].assignment.id, {}),
-                tuple(
-                    ModuleCredit(slice_.module_id, slice_.minutes)
-                    for slice_ in sibling_contexts[row.id].slices
-                ),
-                late.get(sibling_contexts[row.id].assignment.id, {}),
-            )
-            for row in present_rows
-        }
+    slices = {
+        row.id: tuple(
+            ModuleCredit(slice_.module_id, slice_.minutes)
+            for slice_ in sibling_contexts[row.id].slices
+        )
+        for row in present_rows
+    }
+    hand_set = await load_hand_set_hours(
+        db, organization_id, siblings[0].school_year_id, present_classes
+    )
+    credits: dict[int, tuple[ModuleCredit, ...]] = {}
+    for row in present_rows:
+        assignment_id = sibling_contexts[row.id].assignment.id
+        if hand_set.include_lesson(
+            [class_by_lesson[row.id]],
+            planning.get(assignment_id, ()),
+            executed.get(assignment_id, {}),
+            slices[row.id],
+            row.ends_at,
+            row.stable_key,
+        ):
+            credits[row.id] = ()
+    present_rows = [row for row in present_rows if row.id not in credits]
+    if not present_rows:
+        return credits
+    assignment_ids = [sibling_contexts[row.id].assignment.id for row in present_rows]
+    late: dict[int, dict[int, int]] = {}
     outdated = _outdated_slices(present_rows, sibling_contexts, planning, {})
-    if outdated:
+    if outdated or credit_what_fits:
         late = await load_late_room(db, organization_id, assignment_ids)
         outdated = _outdated_slices(present_rows, sibling_contexts, planning, late)
-    if not outdated:
-        return {
-            row.id: tuple(
-                ModuleCredit(slice_.module_id, slice_.minutes)
-                for slice_ in sibling_contexts[row.id].slices
+    if credit_what_fits or not outdated:
+        for row in present_rows:
+            assignment_id = sibling_contexts[row.id].assignment.id
+            credits[row.id] = credits_that_fit(
+                planning.get(assignment_id, ()),
+                executed.get(assignment_id, {}),
+                slices[row.id],
+                late.get(assignment_id, {}),
             )
-            for row in present_rows
-        }
-    credits: dict[int, tuple[ModuleCredit, ...]] = {}
+        return credits
     lesson = present_rows[0]
     deficit = (lesson.teaching_unit_key or "").startswith("D:")
     try:
@@ -1296,7 +1316,7 @@ async def _completion_credits(
             joint_credits = joint_frontier_credit(
                 modules, completed_by_class, lesson.credit_minutes
             )
-            return {row.id: joint_credits for row in present_rows}
+            return {**credits, **{row.id: joint_credits for row in present_rows}}
         for row in present_rows:
             context = sibling_contexts[row.id]
             credits[row.id] = frontier_credit(
@@ -1395,7 +1415,8 @@ async def _apply_lesson_log(
                 db, organization_id, context.assignment.id, context.slices
             )
         )
-        if not credits and not credit_what_fits:
+        # A lesson with modules and no credit is one the hours of the subject already hold.
+        if not credits and not credit_what_fits and not context.slices:
             raise OperationsError(
                 "lesson_without_slices",
                 "A aula não tem minutos curriculares associados.",
@@ -1523,9 +1544,8 @@ async def record_lesson_log(
     teacher path: a completed lesson waits as ``SUBMITTED`` and earns no credit
     until the administrator approves it. ``enforce_switches`` marks a user's own
     record: the school's lesson switches then apply. Internal callers (decisions,
-    approvals) leave it off. ``credit_what_fits`` lets a completed lesson credit only the
-    minutes its modules can still take, which a late decision on a lesson the timetable
-    counted in part needs; without it a lesson that does not fit is refused.
+    approvals) leave it off. ``credit_what_fits`` also accepts a lesson that no planned
+    module can hold, which a late decision on a lesson the timetable counted needs.
     """
     if status not in ("COMPLETED", "OCCURRENCE"):
         raise OperationsError("invalid_lesson_log_status", "Estado de aula inválido.")
@@ -1981,13 +2001,18 @@ async def _submit_block_lesson(
     return result_log
 
 
-async def joint_substitution_credits(
+async def substitution_credits(
     db: AsyncSession,
     organization_id: int,
-    assignment_ids: Sequence[int],
+    blocks: Sequence[models.OperationalScheduleBlock],
     lesson: SchedulerLessonV1,
-) -> tuple[ModuleCredit, ...]:
-    """The one credit every present class of a joint substitution receives (J14)."""
+) -> dict[int, tuple[ModuleCredit, ...]]:
+    """The one credit every present class of a joint substitution receives (J14), by block.
+
+    It is empty when the subject has no hours left, and for a class whose hours written by
+    hand already hold the lesson. A substitution of one class is a group of one.
+    """
+    assignment_ids = [row.substitute_curricular_assignment_id for row in blocks]
     requirements, executed_by_assignment = await load_planning_requirements(
         db, organization_id, assignment_ids
     )
@@ -2004,40 +2029,69 @@ async def joint_substitution_credits(
             "substitute_without_requirements",
             "A disciplina substituta não tem módulos configurados.",
         )
-    completed_by_class = {
-        assignment_id: executed_by_assignment.get(assignment_id, {})
-        for assignment_id in assignment_ids
+    progress = joint_progress(
+        [executed_by_assignment.get(assignment_id, {}) for assignment_id in assignment_ids],
+        [module.module_id for module in modules],
+    )
+    room = sum(max(0, row.required_minutes - progress[row.module_id]) for row in modules)
+    minutes = min(lesson.credit_minutes, room)
+    credits = frontier_credit(modules, progress, minutes) if minutes > 0 else ()
+    hand_set = await load_hand_set_hours(
+        db, organization_id, lesson.school_year_id, [row.class_id for row in blocks]
+    )
+    return {
+        row.id: () if substitution_in_total(hand_set, row, credits, lesson.ends_at) else credits
+        for row in blocks
     }
-    try:
-        return joint_frontier_credit(modules, completed_by_class, lesson.credit_minutes)
-    except ValueError as exc:
-        raise OperationsError(
-            "substitute_without_capacity",
-            "A disciplina substituta não tem minutos curriculares disponíveis.",
-        ) from exc
 
 
-async def single_substitution_credits(
+def substitution_in_total(
+    hand_set: HandSetHours,
+    block: models.OperationalScheduleBlock,
+    credits: Sequence[ModuleCredit],
+    ends_at: datetime,
+) -> bool:
+    """Whether the hours written by hand for a class already hold its substitute lesson."""
+    planned = () if block.module_id is None else (block.module_id,)
+    return hand_set.include(
+        [block.class_id],
+        {*planned, *(credit.module_id for credit in credits)},
+        ends_at,
+        SUBSTITUTION_ORIGIN.format(
+            occurrence_id=block.source_v1_lesson_log_id, teacher_id=block.teacher_id
+        ),
+    )
+
+
+async def _record_substitution(
     db: AsyncSession,
     organization_id: int,
-    assignment_id: int,
-    lesson: SchedulerLessonV1,
-) -> tuple[ModuleCredit, ...]:
-    """The credit of a substitute lesson given to one class."""
-    planning, executed = await load_planning_requirements(db, organization_id, [assignment_id])
-    requirements = planning.get(assignment_id, ())
-    if not requirements:
-        raise OperationsError(
-            "substitute_without_requirements",
-            "A disciplina substituta não tem módulos configurados.",
-        )
-    try:
-        return frontier_credit(requirements, executed.get(assignment_id, {}), lesson.credit_minutes)
-    except ValueError as exc:
-        raise OperationsError(
-            "substitute_without_capacity",
-            "A disciplina substituta não tem minutos curriculares disponíveis.",
-        ) from exc
+    school_year_id: int,
+    block: models.OperationalScheduleBlock,
+    credits: tuple[ModuleCredit, ...],
+    *,
+    membership_id: int,
+    reason: str,
+    now_utc: datetime,
+) -> None:
+    """Complete one substitute block and write its credit, if it has any."""
+    block.execution_status = models.OperationalBlockExecutionStatus.COMPLETED
+    if not credits:
+        return
+    assignment_id = block.substitute_curricular_assignment_id
+    origin = SUBSTITUTION_ORIGIN.format(
+        occurrence_id=block.source_v1_lesson_log_id, teacher_id=block.teacher_id
+    )
+    entries = await load_execution_entries(db, organization_id, assignment_id)
+    revision = max((entry.revision for entry in entries if entry.origin == origin), default=0) + 1
+    await record_execution(
+        db,
+        organization_id,
+        school_year_id,
+        assignment_id,
+        ExecutionEntry(origin, revision, membership_id, reason, credits, recorded_at=now_utc),
+        planning_relevant=True,
+    )
 
 
 async def _complete_joint_substitution(
@@ -2068,9 +2122,7 @@ async def _complete_joint_substitution(
     ]
     assignment_ids = [row.substitute_curricular_assignment_id for row in present]
     execution_credits = (
-        await joint_substitution_credits(db, organization_id, assignment_ids, lesson)
-        if to_credit
-        else ()
+        await substitution_credits(db, organization_id, present, lesson) if to_credit else {}
     )
     year_id = await db.scalar(
         select(CurricularAssignment.school_year_id).where(
@@ -2080,7 +2132,6 @@ async def _complete_joint_substitution(
     )
     result_log: models.LessonLog | None = None
     for row in present:
-        assignment_id = row.substitute_curricular_assignment_id
         if row not in to_credit:
             log = await _upsert_block_log(
                 db, organization_id, row.id, payload, membership_id, now_utc
@@ -2088,29 +2139,16 @@ async def _complete_joint_substitution(
             if row.id == block.id:
                 result_log = log
             continue
-        origin = SUBSTITUTION_ORIGIN.format(
-            occurrence_id=row.source_v1_lesson_log_id, teacher_id=row.teacher_id
-        )
-        entries = await load_execution_entries(db, organization_id, assignment_id)
-        revision = (
-            max((entry.revision for entry in entries if entry.origin == origin), default=0) + 1
-        )
-        await record_execution(
+        await _record_substitution(
             db,
             organization_id,
             year_id,
-            assignment_id,
-            ExecutionEntry(
-                origin,
-                revision,
-                membership_id,
-                "Aula substituta conjunta concluída",
-                execution_credits,
-                recorded_at=now_utc,
-            ),
-            planning_relevant=True,
+            row,
+            execution_credits[row.id],
+            membership_id=membership_id,
+            reason="Aula substituta conjunta concluída",
+            now_utc=now_utc,
         )
-        row.execution_status = models.OperationalBlockExecutionStatus.COMPLETED
         log = await _upsert_block_log(db, organization_id, row.id, payload, membership_id, now_utc)
         if row.id == block.id:
             result_log = log
@@ -2292,29 +2330,17 @@ async def record_operational_lesson_log(
             occurrence_id=block.source_v1_lesson_log_id, teacher_id=block.teacher_id
         )
         if current == models.LessonLogStatus.COMPLETED:
-            execution_credits = await single_substitution_credits(
-                db, organization_id, assignment_id, lesson
-            )
-            entries = await load_execution_entries(db, organization_id, assignment_id)
-            revision = (
-                max((entry.revision for entry in entries if entry.origin == origin), default=0) + 1
-            )
-            await record_execution(
+            credits = await substitution_credits(db, organization_id, [block], lesson)
+            await _record_substitution(
                 db,
                 organization_id,
                 year_id,
-                assignment_id,
-                ExecutionEntry(
-                    origin,
-                    revision,
-                    membership_id,
-                    "Aula substituta concluída",
-                    execution_credits,
-                    recorded_at=now_utc,
-                ),
-                planning_relevant=True,
+                block,
+                credits[block.id],
+                membership_id=membership_id,
+                reason="Aula substituta concluída",
+                now_utc=now_utc,
             )
-            block.execution_status = models.OperationalBlockExecutionStatus.COMPLETED
         else:
             if previous == models.LessonLogStatus.COMPLETED:
                 await _reverse_origin_executions(

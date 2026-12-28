@@ -38,7 +38,11 @@ from app.scheduler.domain.quality import InitialQualityMetrics, SearchEvidence
 from app.scheduler.domain.recovery import RecoveryQualityMetrics
 from app.scheduler.domain.results import OUTCOME_COMPLETE, OUTCOME_PARTIAL
 from app.scheduler.domain.rule_primitives import GroupLesson
-from app.scheduler.domain.rule_shortfalls import rule_shortfalls, schedule_exceptions
+from app.scheduler.domain.rule_shortfalls import (
+    ScheduleException,
+    rule_shortfalls,
+    schedule_exceptions,
+)
 
 WARNING_AFTER_PREFERENCE = "COMPLETION_AFTER_PREFERENCE"
 WARNING_SEARCH_INTERRUPTED = "SEARCH_INTERRUPTED"
@@ -494,13 +498,14 @@ def _rule_outcomes(
         return {"rule_shortfalls": [], "exceptions": []}
     return {
         "rule_shortfalls": [asdict(row) for row in rule_shortfalls(snapshot, candidate)],
-        "exceptions": [
-            {
-                **{key: value for key, value in asdict(row).items() if value is not None},
-                "day": row.day.isoformat(),
-            }
-            for row in schedule_exceptions(snapshot, candidate)
-        ],
+        "exceptions": [_exception_row(row) for row in schedule_exceptions(snapshot, candidate)],
+    }
+
+
+def _exception_row(row: ScheduleException) -> dict[str, Any]:
+    return {
+        **{key: value for key, value in asdict(row).items() if value is not None},
+        "day": row.day.isoformat(),
     }
 
 
@@ -675,6 +680,7 @@ def recovery_proposal_payload(
     evidence: SearchEvidence | None,
     diagnoses: tuple[Diagnosis, ...] = (),
     warnings: tuple[str, ...] = (),
+    extra_lessons: tuple[ScheduleException, ...] = (),
     periods: tuple[Period, ...] | None = None,
     capacity: CapacityCheck | None = None,
     explanation: UnplacedExplanation | None = None,
@@ -707,4 +713,5 @@ def recovery_proposal_payload(
     )
     metrics["diagnostics"] = diagnostics_summary(diagnoses)
     metrics["warnings"] = [*_warnings(metrics), *warnings]
+    metrics["exceptions"] += [_exception_row(row) for row in extra_lessons]
     return ProposalPayload(metrics=metrics, diff=build_diff(snapshot, candidate, published_groups))

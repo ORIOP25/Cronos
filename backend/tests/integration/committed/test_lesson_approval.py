@@ -15,6 +15,7 @@ from joint_lesson_support import add_joint_lesson, add_joint_subject, seed_joint
 from sqlalchemy import func, select
 
 from app import models, schemas
+from app.scheduler.domain.planned_credit import HandSetHours
 from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.jobs import (
     GenerationUnavailable,
@@ -163,7 +164,7 @@ async def test_submitted_past_lesson_is_not_history_for_the_generator(db_session
         lessons.lessons,
         {},
         {},
-        {},
+        HandSetHours(),
         now_utc=NOW,
     )
 

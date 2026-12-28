@@ -8,7 +8,8 @@ in the class's modules.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from app.scheduler.domain.demand import ModuleCredit, frontier_credit
@@ -43,6 +44,54 @@ def substitution_counts_automatically(
         and execution_allowed(now_utc, ends_at)
         and log_status in COUNTABLE_BLOCK_LOG_STATUSES
     )
+
+
+@dataclass(frozen=True)
+class HandSetHours:
+    """When a person last wrote the hours of each module by hand.
+
+    The number is the true total up to that moment: a lesson that ended before it is
+    already in it, with or without a log, and adds nothing later.
+    """
+
+    set_at: Mapping[tuple[int, int], datetime] = field(default_factory=dict)
+    # When the credit of a lesson was last taken back, by the key of the lesson. A lesson
+    # counted in the total and taken back afterwards is no longer in it.
+    taken_back_at: Mapping[str, datetime] = field(default_factory=dict)
+
+    def include(
+        self, class_ids: Iterable[int], module_ids: Iterable[int], ends_at: datetime, key: str
+    ) -> bool:
+        """Whether the hours written by hand already hold this lesson."""
+        if not self.set_at:
+            return False
+        modules = tuple(module_ids)
+        moments = [
+            self.set_at[class_id, module_id]
+            for class_id in class_ids
+            for module_id in modules
+            if (class_id, module_id) in self.set_at
+        ]
+        if not moments:
+            return False
+        moment = max(moments)
+        taken_back = self.taken_back_at.get(key)
+        return ends_at <= moment and (taken_back is None or taken_back <= moment)
+
+    def include_lesson(
+        self,
+        class_ids: Iterable[int],
+        modules: Sequence[ModuleRequirement],
+        completed: Mapping[int, int],
+        slices: Sequence[ModuleCredit],
+        ends_at: datetime,
+        key: str,
+    ) -> bool:
+        """``include`` for a published lesson: its modules, and the next when one is full."""
+        if not self.set_at:
+            return False
+        credits = credits_that_fit(modules, completed, slices, {})
+        return self.include(class_ids, {row.module_id for row in (*slices, *credits)}, ends_at, key)
 
 
 def _slices_fit(

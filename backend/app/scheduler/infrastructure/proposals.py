@@ -689,9 +689,10 @@ async def _validate_approval_candidate(
             version_lessons.lessons,
             {row.assignment_id: row for row in bundle.snapshot.assignments},
             bundle.snapshot.executed_minutes,
-            bundle.adjusted_at,
+            bundle.hand_set,
             now_utc=now_utc,
             retired_ids=version_lessons.unresolved_identities,
+            extra_ids=bundle.extra_lesson_ids,
         )
     except ValueError as exc:
         await _mark_stale(
@@ -947,9 +948,10 @@ async def _carry_consumed_lessons(
         version_lessons.lessons,
         {row.assignment_id: row for row in bundle.snapshot.assignments},
         bundle.snapshot.executed_minutes,
-        bundle.adjusted_at,
+        bundle.hand_set,
         now_utc=now_utc,
         retired_ids=version_lessons.unresolved_identities,
+        extra_ids=bundle.extra_lesson_ids,
     )
     consumed_identities = {
         lesson.lesson_id for lesson in consumed if lesson.lesson_id not in candidate_identities

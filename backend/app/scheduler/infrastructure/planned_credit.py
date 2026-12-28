@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models, schemas
 from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit, frontier_credit
 from app.scheduler.domain.planned_credit import (
+    HandSetHours,
     counts_automatically,
     credits_that_fit,
     substitution_counts_automatically,
@@ -43,10 +44,12 @@ from app.scheduler.infrastructure.operations import (
     joint_substitute_blocks,
     lesson_switches,
     lock_school_year_state,
+    substitution_in_total,
 )
 from app.scheduler.infrastructure.progress import (
     load_active_version_id,
     load_execution_entries_by_assignment,
+    load_hand_set_hours,
     load_late_room,
     load_planning_requirements,
     record_executions,
@@ -209,6 +212,7 @@ async def _load_settlement_batch(
         by_assignment[lesson.assignment_id].append((lesson, log))
     assignment_ids = sorted(by_assignment)
     planning, executed = await load_planning_requirements(db, organization_id, assignment_ids)
+    class_subject = await _class_subject_of(db, organization_id, assignment_ids)
     batch = _Batch(
         organization_id,
         year_id,
@@ -220,8 +224,9 @@ async def _load_settlement_batch(
         executed=executed,
         late=await load_late_room(db, organization_id, assignment_ids),
         histories=await load_execution_entries_by_assignment(db, organization_id, assignment_ids),
+        hand_set=await load_hand_set_hours(db, organization_id, year_id),
+        class_subject=class_subject,
     )
-    class_subject = await _class_subject_of(db, organization_id, assignment_ids)
     return by_assignment, assignment_ids, batch, class_subject
 
 
@@ -239,12 +244,20 @@ async def settle_past_substitutions(
         return SettleResult()
     memberships = await _membership_by_teacher(db, organization_id)
     origin_totals = await _substitution_origin_totals(db, organization_id)
+    hand_set = await load_hand_set_hours(db, organization_id, year.id)
     result = SettleResult()
     for lesson in pending:
         try:
             async with db.begin_nested():
                 counted, written = await _settle_substitution(
-                    db, organization_id, year.id, lesson, memberships, now_utc, origin_totals
+                    db,
+                    organization_id,
+                    year.id,
+                    lesson,
+                    memberships,
+                    now_utc,
+                    origin_totals,
+                    hand_set,
                 )
         except (ValueError, IntegrityError):
             logger.warning(
@@ -278,6 +291,7 @@ async def _count_unsettled_substitutions(
     if not pending:
         return 0, 0
     origin_totals = await _substitution_origin_totals(db, organization_id)
+    hand_set = await load_hand_set_hours(db, organization_id, school_year_id)
     pending_blocks = [
         await joint_substitute_blocks(db, organization_id, lesson, for_update=False)
         for lesson in pending
@@ -306,6 +320,8 @@ async def _count_unsettled_substitutions(
             continue
         block_minutes = sum(credit.minutes for credit in credits)
         for block in blocks:
+            if substitution_in_total(hand_set, block, credits, lesson.ends_at):
+                continue
             origin = SUBSTITUTION_ORIGIN.format(
                 occurrence_id=block.source_v1_lesson_log_id, teacher_id=block.teacher_id
             )
@@ -394,6 +410,7 @@ async def _settle_substitution(
     memberships: dict[int, int],
     now_utc: datetime,
     origin_totals: dict[str, tuple[int, int]],
+    hand_set: HandSetHours,
 ) -> tuple[SettleResult, dict[str, tuple[int, int]]]:
     """Count the substitute lesson of one absent lesson, or of its whole joint group."""
     blocks = await joint_substitute_blocks(db, organization_id, lesson)
@@ -415,7 +432,9 @@ async def _settle_substitution(
     written: dict[str, tuple[int, int]] = {}
     for block in blocks:
         author_id = memberships.get(block.teacher_id) or block.created_by_membership_id
-        if credits:
+        if substitution_in_total(hand_set, block, credits, lesson.ends_at):
+            pass  # The hours written by hand hold it: it is given, and adds nothing.
+        elif credits:
             wrote = await _credit_substitution(
                 db,
                 organization_id,
@@ -508,6 +527,8 @@ class _Batch:
     executed: dict[int, dict[int, int]]
     late: dict[int, dict[int, int]]
     histories: dict[int, tuple[ExecutionEntry, ...]]
+    hand_set: HandSetHours
+    class_subject: dict[int, tuple[int, int]]
 
     async def reload(self, db: AsyncSession, assignment_ids: list[int]) -> None:
         """Assignments of one class subject share module room, so it is read again."""
@@ -604,13 +625,22 @@ def _plan_assignment(
             *(last_revision.get(origin, 0) for origin in origins),
         )
         revision += 1
-        if any(net.get(origin, 0) > 0 for origin in origins):
+        slices = tuple(batch.slices.get(lesson.id, ()))
+        in_total = batch.hand_set.include_lesson(
+            [batch.class_subject[assignment_id][0]],
+            batch.planning.get(assignment_id, ()),
+            completed,
+            slices,
+            lesson.ends_at,
+            lesson.stable_key,
+        )
+        if in_total or any(net.get(origin, 0) > 0 for origin in origins):
             log_updates.append((lesson, log, author_id, revision, None))
             continue
         credits = credits_that_fit(
             batch.planning.get(assignment_id, ()),
             completed,
-            tuple(batch.slices.get(lesson.id, ())),
+            slices,
             room,
         )
         if credits:

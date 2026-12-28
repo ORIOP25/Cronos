@@ -607,7 +607,7 @@ Sem valor configurado, o snapshot usava uma janela de 0 dias. A impressão digit
 Dos 9 testes que falhavam com 14 dias, 8 tinham todas as aulas dentro da janela e testavam outra coisa. Passam a configurar a janela a 0. Testes novos fixam o comportamento com 14 dias:
 
 - Um feriado sobre uma aula dentro da janela não a move. A geração falha e o horário publicado fica igual.
-- Um crédito manual que só caberia tirando aulas da janela é recusado com `PROTECTED_LESSON_EXCEEDS_CURRICULUM`. A mensagem passa a referir a janela, e não só as aulas passadas.
+- Um crédito manual que só caberia tirando aulas da janela é recusado com `PROTECTED_LESSON_EXCEEDS_CURRICULUM`. A mensagem passa a referir a janela, e não só as aulas passadas. Desde 28 de dezembro de 2026 já não é recusado: a aula fica no horário, sem horas, e a proposta mostra-a nas exceções.
 - Uma falta num módulo retirado, quando as aulas restantes da disciplina estão todas dentro da janela, é recusada com `DEBT_EXCEEDS_RECOVERY_CAPACITY`.
 
 O último caso era um defeito real: a dívida só podia ser reservada dentro da janela, e o trabalho falhava com um `ValueError` interno ao gravar a proposta. A regra pura está em `unreservable_debt_assignments` ([`capacity.py`](../../backend/app/scheduler/domain/capacity.py)). O `TypeError` vinha só do auxiliar de teste, que não encontrava proposta.
