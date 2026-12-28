@@ -249,9 +249,35 @@ Além da [aceitação comum](README.md#aceitação-de-cada-fase):
 - No fim de uma disciplina, se as aulas publicadas nos dias protegidos já ocupam todas as horas que faltam, uma substituição marcada com essa disciplina deixa-as sem lugar. A geração seguinte é recusada com `PROTECTED_LESSON_EXCEEDS_CURRICULUM`. Reverter a substituição resolve; numa aula conjunta, em todas as turmas. Depois a direção pode registar a falta outra vez e escolher outro substituto. O ecrã da falta não avisa.
 - Entre uma falta e a geração seguinte, o horário publicado ainda tem as aulas perdidas, por isso o validador queixa-se delas se julgar só esse horário.
 
-**Medições:**
+**Medições** (28 dez. 2026, aceitação local, dados reais, base descartável, as mesmas datas da fase 4):
 
-- MEDICOES_A_PREENCHER
+O mesmo trabalho da fase 4 (`--phase 4`) com o código final desta fase:
+
+| | Fase 4 | Código final da fase 5 |
+| :--- | ---: | ---: |
+| Horas colocadas, rondas 1 e 2 | 20 117 e 21 139 | 20 117 e 21 139 |
+| Furos das 36 turmas no ano; dias com dois | 498 h; 0 | 498 h; 0 |
+| Gerar, rondas 1 e 2 | 492 e 361 s | 491 e 363 s; repetido mais tarde, 566 e 428 s |
+| Aprovar, rondas 1 e 2 | 6 e 31 s | 6 e 30 s; repetido mais tarde, 7 e 34 s |
+| Memória máxima | 633 MiB | 638 MiB; repetido mais tarde, 631 MiB |
+
+A primeira medição é anterior às últimas correções das substituições, que não tocam neste trabalho. A repetição usa o código final e deu um resultado idêntico. Todas as etapas demoraram mais na mesma proporção, com outro programa a ocupar um núcleo do computador.
+
+O ensaio da fase 5 (`--phase 5`), com faltas, edições à mão e uma segunda geração por cima, no código final:
+
+| O que se mediu | Resultado | Limite |
+| :--- | ---: | ---: |
+| Falta de uma semana, 31 aulas: ver e gravar, cada um | até 7,4 s | 8 s |
+| Falta de uma semana, 10 aulas | até 2,4 s | 3 s |
+| Sítios possíveis de uma aula | até 1,5 s | 2 s |
+| Mover, criar ou remover uma aula | até 1,5 s | 3 s |
+
+- Nas duas faltas, 32 aulas ficaram com substituto e 9 em furo. Nenhuma ficou por decidir.
+- 10 aulas mudadas, 3 criadas e 3 removidas. As três horas removidas voltaram a ter lugar na geração seguinte.
+- Violações das regras: 0 antes das edições, 0 depois e 0 na segunda geração. Conflitos de professor, turma ou sala, com as substituições incluídas: 0.
+- Horas: 21 098 colocadas e 3 168 por colocar, 24 266 no total, certas turma a turma.
+- Furos depois da segunda geração: 505 h e três dias de turma com dois. Um é de uma turma com aulas mudadas à mão no ensaio, e a app avisa. Os outros dois são a aula conjunta dos riscos abertos.
+- Gerar: 693 e 413 s, com o computador ocupado. Memória máxima: 696 MiB. A segunda geração parte de um horário com faltas e edições, por isso não se compara com a da fase 4.
 
 ## Source Map
 

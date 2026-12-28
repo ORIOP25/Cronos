@@ -25,7 +25,7 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 | 28 dez 2026 | Página pública de salas livres, fase 5 S16 e S17 (pull request 403) | 2 | Não medidos | 4 h, em paralelo com o resto | 2 | 15 | Nenhum até à entrega |
 | 28 dez 2026 | Horário por sala, fase 5 S15 (pull request 404) | 1 | Não medidos | 4 h, em paralelo com o resto | 3 | 15 | Nenhum até à entrega |
 | 28 dez 2026 | Falta de uma semana mais rápida, almoço e dia de falta, defeitos vistos no ensaio real (pull request 405) | — | Não medidos | 3 h | 1 | 6, mais 46 da execução semanal pedida à mão | Nenhum até à entrega |
-| 28 dez 2026 | Ensaio final com dados reais, horas das substituições marcadas, guias e fecho, fase 5 S14 e S18 | 2 | Não medidos | 10 h, quase tudo em ensaios de 25 min e nas correções que pediram | 5 | CI_A_PREENCHER | Nenhum até à entrega |
+| 28 dez 2026 | Ensaio final com dados reais, horas das substituições marcadas, guias e fecho, fase 5 S14 e S18 | 2 | Não medidos | 10 h, quase tudo em ensaios de 25 min e nas correções que pediram | 5 | Não medidos antes da entrega | Nenhum até à entrega |
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 
