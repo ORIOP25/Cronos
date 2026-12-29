@@ -370,7 +370,12 @@ def _translate_unavailable(
             class_id for row in scope.assignments for class_id in row.class_ids
         }
     sink.unavailable.extend(
-        Unavailability.physical(resource, identity, _rule_period(rule, day, scope.timezone_name))
+        Unavailability.physical(
+            resource,
+            identity,
+            _rule_period(rule, day, scope.timezone_name),
+            origin="rule",
+        )
         for identity in identities
         for day in days
     )
@@ -877,6 +882,7 @@ def _translate_swap_day(
                     UnavailableResource.TEACHER,
                     teacher_id,
                     _rule_period(rule, source, scope.timezone_name),
+                    origin="day_swap",
                 )
             )
         if target not in days:

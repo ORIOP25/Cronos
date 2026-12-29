@@ -22,6 +22,7 @@ from app.scheduler.domain.demand import ModuleCredit
 from app.scheduler.domain.planned_credit import HandSetHours
 from app.scheduler.domain.priorities import PriorityWeights
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice, UnplacedModule
+from app.scheduler.domain.published_changes import NEW_TEACHER_BUSY, TEACHER_CHANGED
 from app.scheduler.domain.role_capacity import (
     DEFAULT_ROLE_MARGIN_PERCENT,
     DEFAULT_ROLE_WEEKS_PER_YEAR,
@@ -354,6 +355,7 @@ def hand_over_future_lessons(
     unit_teachers: Mapping[int, int],
     *,
     now_utc: datetime,
+    causes: dict[int, str] | None = None,
 ) -> tuple[ScheduledLesson, ...]:
     """Future lessons recorded with a former teacher pass to the current teacher of their unit.
 
@@ -361,6 +363,9 @@ def hand_over_future_lessons(
     teacher, so the unit's current teacher gives it (F1-W06). That teacher may
     already have another lesson at the same time: the lesson is then released.
     Of two handed-over lessons that collide, the earlier one stays.
+
+    With ``causes``, records the W07 reason of each handed-over lesson: ``TEACHER_CHANGED``
+    when it stays with another teacher, ``NEW_TEACHER_BUSY`` when the new teacher is busy.
     """
     handed = {
         lesson.lesson_id: lesson
@@ -374,14 +379,19 @@ def hand_over_future_lessons(
             busy.setdefault(teacher_id, []).append(lesson.period)
     released: set[int] = set()
     for lesson in sorted(handed.values(), key=lambda row: (row.period.start_utc, row.lesson_id)):
-        periods = busy.setdefault(unit_teachers[lesson.assignment_id], [])
+        new_teacher = unit_teachers[lesson.assignment_id]
+        periods = busy.setdefault(new_teacher, [])
         if any(
             lesson.period.start_utc < other.end_utc and other.start_utc < lesson.period.end_utc
             for other in periods
         ):
             released.add(lesson.lesson_id)
+            if causes is not None:
+                causes[lesson.lesson_id] = NEW_TEACHER_BUSY
         else:
             periods.append(lesson.period)
+            if causes is not None and new_teacher != lesson.teacher_id:
+                causes[lesson.lesson_id] = TEACHER_CHANGED
     return tuple(
         replace(lesson, teacher_id=None) if lesson.lesson_id in handed else lesson
         for lesson in lessons
@@ -702,11 +712,16 @@ class Unavailability:
     A period with a building is a mark of that building's timeslot and counts only
     there. A physical fact (lesson, reservation, constraint, lunch, role, meeting)
     carries no building and counts everywhere, whatever the hour grid.
+
+    ``origin`` names where the row came from for the W07 cause (``meeting``, ``role``,
+    ``substitution``, ``teacher``, ``class``, ``room``), or None when not needed. It
+    never changes equality, hashing or the digest of existing snapshots.
     """
 
     resource_type: UnavailableResource
     resource_id: int
     period: Period
+    origin: str | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if type(self.resource_type) is not UnavailableResource:
@@ -715,13 +730,20 @@ class Unavailability:
             raise ValueError("Unavailability needs a positive resource ID.")
         if type(self.period) is not Period:
             raise ValueError("Unavailability needs a normalized Period.")
+        if self.origin is not None and type(self.origin) is not str:
+            raise ValueError("Unavailability origin must be text when present.")
 
     @classmethod
     def physical(
-        cls, resource_type: UnavailableResource, resource_id: int, period: Period
+        cls,
+        resource_type: UnavailableResource,
+        resource_id: int,
+        period: Period,
+        *,
+        origin: str | None = None,
     ) -> Unavailability:
         """A physical fact: the resource is busy in every building at this time."""
-        return cls(resource_type, resource_id, replace(period, building_id=None))
+        return cls(resource_type, resource_id, replace(period, building_id=None), origin=origin)
 
     def overlaps(self, other: Period) -> bool:
         buildings = (self.period.building_id, other.building_id)

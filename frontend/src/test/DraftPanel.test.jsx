@@ -474,4 +474,105 @@ describe('DraftPanel', () => {
     expect(screen.getByTestId('stale-proposal-warning')).toBeInTheDocument()
     expect(screen.queryByText(/mudanças de sala evitáveis/)).toBeNull()
   })
+
+  it('lists the published lessons that change directly before approving without opening the diff', () => {
+    render(
+      <DraftPanel
+        draft={{
+          ...proposal,
+          published_changes: [
+            {
+              lesson_id: 5,
+              class_id: 7,
+              class_name: '10.º A',
+              subject_id: 9,
+              subject_name: 'Matemática',
+              change_type: 'MOVED',
+              reason_code: 'DAY_SWAP',
+              reason_label: 'Troca de dia',
+              before: { date: '2026-10-15', start: '09:00', end: '10:00', room_name: 'Sala 3', teacher_name: 'Ana Lima' },
+              after: { date: '2026-10-16', start: '09:00', end: '10:00', room_name: 'Sala 3', teacher_name: 'Ana Lima' },
+            },
+            {
+              lesson_id: 6,
+              class_id: 7,
+              class_name: '10.º A',
+              subject_id: 9,
+              subject_name: 'Matemática',
+              change_type: 'REMOVED',
+              reason_code: 'TEACHER_UNAVAILABLE',
+              reason_label: 'Professor indisponível',
+              before: { date: '2026-10-15', start: '11:00', end: '12:00', room_name: 'Sala 3', teacher_name: 'Ana Lima' },
+              after: null,
+            },
+            {
+              group_id: 3,
+              group_name: 'Alemão',
+              class_id: 7,
+              class_name: '10.º A',
+              change_type: 'GROUP_ON_CLOSED_DAY',
+              reason_code: 'GROUP_ON_CLOSED_DAY',
+              reason_label: 'Continua marcada num dia fechado',
+              before: { date: '2026-10-15', start: '14:00', end: '15:00', room_name: 'Sala 4', teacher_name: 'Bruno Costa' },
+              after: { date: '2026-10-15', start: '14:00', end: '15:00', room_name: 'Sala 4', teacher_name: 'Bruno Costa' },
+            },
+          ],
+        }}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    )
+
+    // Visible immediately before approval — no click on "Ver alterações" or progressive details.
+    const list = screen.getByTestId('proposal-published-changes')
+    expect(list).toHaveTextContent('Aulas publicadas que mudam (3)')
+    expect(list).toHaveTextContent(
+      '10.º A, Matemática. Antes: 15/10/2026 09:00–10:00, Sala 3, Ana Lima. Depois: 16/10/2026 09:00–10:00, Sala 3, Ana Lima. Troca de dia.',
+    )
+    expect(list).toHaveTextContent(
+      '10.º A, Matemática. Antes: 15/10/2026 11:00–12:00, Sala 3, Ana Lima. Depois: Retirada. Professor indisponível.',
+    )
+    expect(list).toHaveTextContent(
+      '10.º A, Alemão. Antes: 15/10/2026 14:00–15:00, Sala 4, Bruno Costa. Depois: Mantém-se marcada. Continua marcada num dia fechado.',
+    )
+  })
+
+  it('lists the hours waiting in debt directly before approving without opening the diff', () => {
+    render(
+      <DraftPanel
+        draft={{
+          ...proposal,
+          deferred_published_debt: [
+            {
+              class_id: 7,
+              class_name: '10.º A',
+              subject_id: 9,
+              subject_name: 'Matemática',
+              minutes: 90,
+              message: 'Recuperam-se depois do período publicado, com Criar aula, ou retirando semanas.',
+            },
+          ],
+        }}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('proposal-deferred-debt')).toHaveTextContent(
+      '10.º A, Matemática: 1 h 30 min. Recuperam-se depois do período publicado, com Criar aula, ou retirando semanas.',
+    )
+  })
+
+  it('shows neither published-changes nor waiting-debt sections when both lists are empty', () => {
+    render(
+      <DraftPanel
+        draft={{ ...proposal, published_changes: [], deferred_published_debt: [] }}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+      />,
+    )
+
+    expect(screen.queryByText(/Aulas publicadas que mudam/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Horas em dívida à espera/)).not.toBeInTheDocument()
+  })
 })

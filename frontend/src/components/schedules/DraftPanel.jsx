@@ -5,7 +5,7 @@ import { cilBan, cilCheckCircle, cilList, cilWarning } from '@coreui/icons'
 import { useScheduleDiff } from '../../features/scheduling/data'
 import { SCHEDULE_PRIORITY_CRITERIA } from '../../features/schoolConfig/schedulePriorities'
 import { useShowMore } from '../../hooks/useShowMore'
-import { formatDate, formatDateTime, formatDurationMinutes } from '../../utils/formatUtils'
+import { formatDate, formatDateTime, formatDurationMinutes, formatTimeRange } from '../../utils/formatUtils'
 import { SCHEDULE_RULE_CAUSE_LABELS } from '../../utils/terminology'
 import FeedbackBanner from '../FeedbackBanner'
 import ProgressiveDetails from '../ProgressiveDetails'
@@ -415,6 +415,30 @@ const lessonChanges = (diff) => [
   })),
 ]
 
+function publishedPlace(view) {
+  if (!view) return ''
+  const when = [formatDate(view.date), formatTimeRange(view.start, view.end)].filter(Boolean).join(' ')
+  return [when, view.room_name, view.teacher_name].filter(Boolean).join(', ')
+}
+
+function publishedChangeText(row) {
+  const className = row.class_name || (row.class_id ? `Turma ${row.class_id}` : '')
+  const subject = row.group_name || row.subject_name || ''
+  const title = [className, subject].filter(Boolean).join(', ')
+  const before = publishedPlace(row.before) || '—'
+  const after = row.change_type === 'GROUP_ON_CLOSED_DAY'
+    ? 'Mantém-se marcada'
+    : (row.after ? publishedPlace(row.after) : 'Retirada')
+  const reason = row.reason_label ? ` ${row.reason_label}.` : ''
+  return `${title ? `${title}. ` : ''}Antes: ${before}. Depois: ${after}.${reason}`
+}
+
+function deferredDebtText(row) {
+  const className = row.class_name || `Turma ${row.class_id}`
+  const subject = row.subject_name ? `, ${row.subject_name}` : ''
+  return `${className}${subject}: ${formatDurationMinutes(row.minutes)}. ${row.message}`
+}
+
 function formatPriorityMeasure(key, value) {
   if (value == null) return '—'
   if (key === 'finish_early') return value
@@ -557,6 +581,36 @@ function ProposalList({ testId, title, rows, note, moreLabel }) {
   )
 }
 
+function OpenProposalList({ testId, title, rows, tone = 'warning', moreLabel }) {
+  const { visibleCount, hasMore, showMore } = useShowMore(rows.length)
+  if (rows.length === 0) return null
+  return (
+    <div className="mb-3" data-testid={testId}>
+      <FeedbackBanner tone={tone}>
+        <div className="fw-semibold mb-1">{`${title} (${rows.length})`}</div>
+        <div className="overflow-auto" style={{ maxHeight: '16rem' }} role="region" aria-label={title} tabIndex={0}>
+          <ul className="small mb-0">
+            {rows.slice(0, visibleCount).map((row, index) => <li key={index}>{row}</li>)}
+          </ul>
+        </div>
+        {hasMore && (
+          <CButton
+            type="button"
+            color="secondary"
+            variant="outline"
+            size="sm"
+            className="mt-2"
+            aria-label={moreLabel}
+            onClick={showMore}
+          >
+            Mostrar mais
+          </CButton>
+        )}
+      </FeedbackBanner>
+    </div>
+  )
+}
+
 const DraftPanel = ({
   draft,
   onApprove,
@@ -676,6 +730,20 @@ const DraftPanel = ({
 
           {!stale && (
             <>
+              <OpenProposalList
+                testId="proposal-published-changes"
+                title="Aulas publicadas que mudam"
+                rows={(draft.published_changes || []).map(publishedChangeText)}
+                tone="warning"
+                moreLabel="Mostrar mais aulas publicadas que mudam"
+              />
+              <OpenProposalList
+                testId="proposal-deferred-debt"
+                title="Horas em dívida à espera"
+                rows={(draft.deferred_published_debt || []).map(deferredDebtText)}
+                tone="warning"
+                moreLabel="Mostrar mais horas em dívida à espera"
+              />
               <ProposalList
                 testId="proposal-exceptions"
                 title="Exceções"

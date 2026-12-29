@@ -136,3 +136,30 @@ def test_first_editable_date_rejects_invalid_inputs():
         first_editable_grid_date(MONDAY, MONDAY, {0}, -1)
     with pytest.raises(ValueError):
         first_editable_grid_date(MONDAY, MONDAY, {7}, 1)
+    with pytest.raises(ValueError):
+        first_editable_grid_date(MONDAY, MONDAY, {0}, 1, published_until="2027-03-07")
+
+
+def test_first_editable_date_starts_after_the_published_period():
+    assert first_editable_grid_date(
+        date(2027, 3, 1), MONDAY, {0, 1}, 0, published_until=date(2027, 3, 7)
+    ) == date(2027, 3, 8)
+    assert first_editable_grid_date(
+        MONDAY, MONDAY, {0, 1, 2, 3, 4}, 0, published_until=date(2026, 9, 25)
+    ) == date(2026, 9, 28)
+
+
+def test_first_editable_date_keeps_the_window_when_it_ends_later():
+    assert first_editable_grid_date(MONDAY, MONDAY, {0, 1, 2}, 9, published_until=MONDAY) == date(
+        2026, 10, 12
+    )
+
+
+def test_first_editable_date_crosses_the_lisbon_dst_day():
+    assert first_editable_grid_date(
+        date(2027, 3, 28),
+        date(2027, 3, 1),
+        set(range(7)),
+        0,
+        published_until=date(2027, 3, 28),
+    ) == date(2027, 3, 29)

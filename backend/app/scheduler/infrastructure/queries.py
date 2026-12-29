@@ -645,6 +645,31 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
     )
     job = await db.scalar(select(SchedulerJobV1).where(SchedulerJobV1.id == proposal.job_id))
     summary["strategy"] = job.strategy if job is not None else None
+    diff_json = proposal.diff_json or {}
+    published_changes = diff_json.get("published_changes") or []
+    if published_changes:
+        group_ids = {
+            row["group_id"] for row in published_changes if row.get("group_id") is not None
+        }
+        group_names: dict[int, str] = {}
+        if group_ids:
+            group = models.StudentGroup
+            group_names = dict(
+                (
+                    await db.execute(
+                        select(group.id, group.name).where(
+                            group.organization_id == organization_id,
+                            group.id.in_(group_ids),
+                        )
+                    )
+                ).all()
+            )
+        summary["published_changes"] = await _enrich_published_changes(
+            db, organization_id, published_changes, group_names
+        )
+    else:
+        summary["published_changes"] = []
+    summary["deferred_published_debt"] = list(diff_json.get("deferred_published_debt") or [])
     return summary
 
 
@@ -660,16 +685,155 @@ async def proposal_diff(db: AsyncSession, organization_id: int, proposal_id: int
     diff = dict(proposal.diff_json or {})
     # A diff stored before student groups has neither key.
     groups = diff.get("groups", [])
-    names = {}
-    if groups:
+    published_changes = diff.get("published_changes", [])
+    group_ids = {row["group_id"] for row in groups if row.get("group_id") is not None} | {
+        row["group_id"] for row in published_changes if row.get("group_id") is not None
+    }
+    names: dict[int, str] = {}
+    if group_ids:
         group = models.StudentGroup
         rows = await db.execute(
             select(group.id, group.name).where(
                 group.organization_id == organization_id,
-                group.id.in_({row["group_id"] for row in groups}),
+                group.id.in_(group_ids),
             )
         )
         names = dict(rows.all())
     diff["groups"] = [{**row, "group_name": names.get(row["group_id"])} for row in groups]
+    if published_changes:
+        diff["published_changes"] = await _enrich_published_changes(
+            db, organization_id, published_changes, names
+        )
     diff["counts"] = {"group_changes": 0, **diff.get("counts", {})}
     return diff
+
+
+async def _enrich_published_changes(
+    db: AsyncSession,
+    organization_id: int,
+    rows: list[dict],
+    group_names: dict[int, str],
+) -> list[dict]:
+    """Attach human-readable names to W07 published-change entries for the UI."""
+    class_ids = {
+        cid
+        for row in rows
+        for cid in ([row["class_id"]] if row.get("class_id") is not None else [])
+        + list(row.get("class_ids") or ())
+    }
+    subject_ids = {row["subject_id"] for row in rows if row.get("subject_id") is not None}
+    room_ids = {
+        view["room_id"]
+        for row in rows
+        for view in (row.get("before"), row.get("after"))
+        if isinstance(view, dict) and view.get("room_id") is not None
+    }
+    teacher_ids = {
+        view["teacher_id"]
+        for row in rows
+        for view in (row.get("before"), row.get("after"))
+        if isinstance(view, dict) and view.get("teacher_id") is not None
+    }
+
+    class_names: dict[int, str] = {}
+    if class_ids:
+        class_names = dict(
+            (
+                await db.execute(
+                    select(models.Class.id, models.Class.name).where(
+                        models.Class.organization_id == organization_id,
+                        models.Class.id.in_(class_ids),
+                    )
+                )
+            ).all()
+        )
+    subject_names: dict[int, str] = {}
+    if subject_ids:
+        subject_names = dict(
+            (
+                await db.execute(
+                    select(models.Subject.id, models.Subject.name).where(
+                        models.Subject.organization_id == organization_id,
+                        models.Subject.id.in_(subject_ids),
+                    )
+                )
+            ).all()
+        )
+    room_names: dict[int, str] = {}
+    if room_ids:
+        room_names = dict(
+            (
+                await db.execute(
+                    select(models.Room.id, models.Room.name).where(
+                        models.Room.organization_id == organization_id,
+                        models.Room.id.in_(room_ids),
+                    )
+                )
+            ).all()
+        )
+    teacher_names: dict[int, str] = {}
+    if teacher_ids:
+        teacher_names = dict(
+            (
+                await db.execute(
+                    select(models.Teacher.id, models.Teacher.name)
+                    .join(
+                        models.OrganizationMembership,
+                        (
+                            models.OrganizationMembership.id
+                            == models.Teacher.organization_membership_id
+                        )
+                        & (
+                            models.OrganizationMembership.organization_id
+                            == models.Teacher.organization_id
+                        ),
+                    )
+                    .where(
+                        models.Teacher.organization_id == organization_id,
+                        models.Teacher.id.in_(teacher_ids),
+                    )
+                )
+            ).all()
+        )
+
+    def _named_view(view: dict | None) -> dict | None:
+        if not isinstance(view, dict):
+            return view
+        enriched = dict(view)
+        if view.get("room_id") is not None:
+            enriched["room_name"] = room_names.get(view["room_id"])
+        if view.get("teacher_id") is not None:
+            enriched["teacher_name"] = teacher_names.get(view["teacher_id"])
+        return enriched
+
+    result: list[dict] = []
+    for row in rows:
+        before = _named_view(row.get("before"))
+        after = _named_view(row.get("after"))
+        primary_view = before or after or {}
+        ids = list(row.get("class_ids") or ())
+        resolved_class_names = [class_names[cid] for cid in ids if cid in class_names]
+        joined_class_name = (
+            ", ".join(resolved_class_names)
+            if resolved_class_names
+            else (class_names.get(row["class_id"]) if row.get("class_id") is not None else None)
+        )
+        result.append(
+            {
+                **row,
+                "group_name": (
+                    group_names.get(row["group_id"]) if row.get("group_id") is not None else None
+                ),
+                "class_name": joined_class_name,
+                "subject_name": (
+                    subject_names.get(row["subject_id"])
+                    if row.get("subject_id") is not None
+                    else None
+                ),
+                "room_name": primary_view.get("room_name"),
+                "teacher_name": primary_view.get("teacher_name"),
+                "before": before,
+                "after": after,
+            }
+        )
+    return result

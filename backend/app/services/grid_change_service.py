@@ -15,7 +15,7 @@ from app.scheduler.domain.calendar import first_editable_grid_date
 from app.scheduler.domain.serialization import canonical_json_value, payload_digest
 from app.scheduler.domain.timetable import BreakOverride, build_daily_slots
 from app.scheduler.infrastructure import jobs as scheduler_jobs
-from app.scheduler.infrastructure import operations
+from app.scheduler.infrastructure import operations, publication
 from app.scheduler.infrastructure.jobs import (
     GenerationUnavailable,
     enqueue_grid_change,
@@ -301,11 +301,13 @@ async def _analyze_grid_change(
     )
     current_by_id = {block.id: block for block in current.blocks}
     weekdays = {block.day_of_week for block in current.blocks} or set(settings.days_of_week)
+    visible = await publication.visible_until(db, organization_id)
     first_editable = first_editable_grid_date(
         school_today,
         org_settings.school_start_date if org_settings else school_today,
         weekdays,
         window_days,
+        published_until=visible.published_until if visible.enabled else None,
     )
 
     proposed_configuration = grid_version_service.configuration_from_bulk(settings)
