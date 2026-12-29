@@ -1837,6 +1837,7 @@ class OrganizationSettingsRead(BaseModel):
     automatic_holidays_enabled: bool = False
     lesson_logs_enabled: bool = True
     lesson_approval_enabled: bool = True
+    publish_by_periods_enabled: bool = False
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -3472,6 +3473,31 @@ class SchedulerV1RejectResponse(BaseModel):
     proposal_id: int
     status: str
     rejected_at: datetime
+
+
+class SchedulerPublicationSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool
+
+
+class SchedulerPublicationUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    published_until: date
+    expected_published_until: date | None
+
+
+class SchedulerPublicationRead(BaseModel):
+    enabled: bool
+    published_until: date | None = None
+    proposed_until: date | None = None
+    min_withdraw_date: date | None = None
+    max_publish_date: date | None = None
+    can_publish: bool
+    limit_reason: str | None = None
+    pending_absences_in_period: int = 0
+    unplaced_minutes_in_year: int = 0
 
 
 class SchedulerV1LessonLogRequest(BaseModel):
