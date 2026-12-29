@@ -752,6 +752,42 @@ def test_review_faults_legend_no_orphans_and_cancelled_role_meeting():
     assert 0 <= idx_subj < idx_teacher
 
 
+def test_review_round2_5_overlapping_groups_no_orphaned_legend_entries():
+    monday = date(2027, 1, 4)
+    grid_times = tuple((time(8 + i, 0), time(9 + i, 0)) for i in range(12))
+    blocks = tuple(
+        TimetableBlock(
+            school_date=monday,
+            start_time=time(8, 0),
+            end_time=time(9, 0),
+            subject_name=f"Disciplina Muito Longa do Turno {i}",
+            teacher_name=f"Prof. Nome Completo {i}",
+            class_names=("10.º A",),
+            room_name=f"Sala {i}",
+            kind="group",
+        )
+        for i in range(1, 6)
+    )
+    pdf = render_timetables_pdf(
+        TimetablePdfRequest(
+            school_name="Escola Exemplo",
+            date_from=monday,
+            date_to=monday + timedelta(days=27),
+            revision=1,
+            issued_date=date(2027, 1, 2),
+            grid_times=grid_times,
+            entities=(TimetableEntity(1, "class", "10.º A", blocks),),
+        )
+    )
+    texts = _extract_page_texts(pdf)
+    assert "Legenda (nomes completos)" in texts[1]
+    legend_part = texts[1].split("Legenda (nomes completos)", 1)[1]
+    page1_markers = set(re.findall(r"\[\d+\]", texts[0]))
+    page2_markers = set(re.findall(r"\[\d+\]", legend_part))
+    assert page2_markers == page1_markers
+    assert len(page2_markers) == 5
+
+
 def test_review_faults_mid_week_clipping_and_teacher_page_2():
     monday = date(2027, 1, 4)
     entity = TimetableEntity(

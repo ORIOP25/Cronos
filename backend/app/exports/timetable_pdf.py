@@ -628,6 +628,7 @@ def _draw_block_cell(
 
     max_p_lines = 2 if inner_h >= (p_lead * 2 + s_lead + 1.5) else 1
     p_lines = measurer.wrap_upto(primary, _FONT_BOLD, primary_size, tw, max_p_lines)
+    primary_deferred = False
     if p_lines is None:
         # Try slightly smaller font before falling back to legend marker [N]
         compact_size = 5.2
@@ -638,11 +639,14 @@ def _draw_block_cell(
             primary_size = compact_size
             p_lead = primary_size * 1.14
         else:
-            p_lines = [legend.register(primary)]
+            primary_deferred = True
+            p_lines = [""]
 
     s_lines: list[str] = []
     remaining_h = inner_h - len(p_lines) * p_lead
     if secondary and remaining_h >= secondary_size * 1.05:
+        if primary_deferred:
+            p_lines = [legend.register(primary)]
         max_s_lines = 2 if remaining_h >= s_lead * 2 else 1
         wrapped_s = measurer.wrap_upto(secondary, _FONT_REGULAR, secondary_size, tw, max_s_lines)
         if wrapped_s is None:
@@ -655,13 +659,17 @@ def _draw_block_cell(
                 wrapped_s = [legend.register(secondary)]
         s_lines = wrapped_s
     elif secondary:
-        # Never register an orphaned legend entry: only append [N] if it fits on the line,
-        # otherwise replace the cell label with a single combined [N] marker.
+        # Never register an orphaned legend entry: defer registering primary until we know
+        # whether one combined [N] marker or separate [N] markers will actually render.
         next_marker = f"[{legend.next_number(secondary)}]"
-        if measurer.width(f"{p_lines[-1]} {next_marker}", _FONT_BOLD, primary_size) <= tw:
+        if not primary_deferred and (
+            measurer.width(f"{p_lines[-1]} {next_marker}", _FONT_BOLD, primary_size) <= tw
+        ):
             p_lines[-1] = f"{p_lines[-1]} {legend.register(secondary)}"
         else:
             p_lines = [legend.register(f"{primary} — {secondary}")]
+    elif primary_deferred:
+        p_lines = [legend.register(primary)]
 
     total_text_h = len(p_lines) * p_lead + len(s_lines) * s_lead
     cur_y = y + (h + total_text_h) / 2.0 - primary_size * 0.85
