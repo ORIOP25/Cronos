@@ -25,7 +25,7 @@ FUNCTION_SIGNATURE = (
     "requested_profile_name text, requested_membership_id text)"
 )
 
-PROFILE_NAME_EXPRESSION = "coalesce(nullif(trim(requested_profile_name), ''), v_email)"
+PROFILE_NAME_EXPRESSION = "left(coalesce(nullif(trim(requested_profile_name), ''), v_email), 150)"
 ORGANIZATION_NAME_EXPRESSION = "requested_organization_name"
 
 FUNCTION_SQL = f"""
@@ -103,7 +103,8 @@ WHERE o.id = m.organization_id
   AND u.id = m.account_id
   AND m.organization_display_name = o.name
   AND coalesce(nullif(trim(u.clerk_profile_name), ''), nullif(trim(u.name), '')) IS NOT NULL
-  AND coalesce(nullif(trim(u.clerk_profile_name), ''), nullif(trim(u.name), '')) <> o.name;
+  AND coalesce(nullif(trim(u.clerk_profile_name), ''), nullif(trim(u.name), '')) <> o.name
+  AND char_length(coalesce(nullif(trim(u.clerk_profile_name), ''), nullif(trim(u.name), ''))) <= 150;
 """
 
 

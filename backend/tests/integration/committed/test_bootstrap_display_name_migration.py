@@ -1,4 +1,4 @@
-"""Contract for migration 0029_bootstrap_admin_display_name (W01, F6-R19, F6-R20).
+"""Contract for migration 0029_bootstrap_display_name (W01, F6-R19, F6-R20).
 
 The founder bootstrap must name the membership with the person's profile
 name, not with the school name. The migration also fixes existing membership
@@ -24,7 +24,7 @@ BOOTSTRAP_SQL = """
 """
 
 
-def _bootstrap(connection, *, marker: str, org_name: str, profile: str):
+def _bootstrap(connection, *, marker: str, org_name: str, profile: str | None):
     return connection.execute(
         text(BOOTSTRAP_SQL),
         {
@@ -136,6 +136,14 @@ def test_upgrade_fixes_only_memberships_showing_the_school_name(clean_database):
                     clerk_profile_name="Carla Exemplo",
                     display_name="Nome Escrito à Mão",
                 ),
+                "too_long": _insert_membership(
+                    connection,
+                    school_id=school_id,
+                    marker="too-long",
+                    account_name="Outro Nome",
+                    clerk_profile_name="A" * 200,
+                    display_name="Escola Exemplo",
+                ),
             }
 
         command.upgrade(config, "head")
@@ -150,6 +158,7 @@ def test_upgrade_fixes_only_memberships_showing_the_school_name(clean_database):
             "no_name": "Escola Exemplo",
             "school_name_only": "Escola Exemplo",
             "handwritten": "Nome Escrito à Mão",
+            "too_long": "Escola Exemplo",
         }
         command.check(config)
     finally:
@@ -182,6 +191,20 @@ def test_function_uses_the_profile_name_and_downgrade_restores_the_old_definitio
                 profile="Beto Exemplo",
             )
             assert _display_name(connection, new_id) == "Beto Exemplo"
+            _, _, null_id = _bootstrap(
+                connection,
+                marker="null-profile",
+                org_name="Escola Sem Nome",
+                profile=None,
+            )
+            assert _display_name(connection, null_id) == "null-profile@example.test"
+            _, _, blank_id = _bootstrap(
+                connection,
+                marker="blank-profile",
+                org_name="Escola Nome Vazio",
+                profile="   ",
+            )
+            assert _display_name(connection, blank_id) == "blank-profile@example.test"
             function = connection.execute(
                 text(
                     """
