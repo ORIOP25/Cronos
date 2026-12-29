@@ -14,7 +14,7 @@ import {
   useSchedulerStatus, useCurrentDraftSummary, useApproveDraft, useRejectDraft,
   useGenerateSchedule, useScheduleTaskStatus, useCancelScheduleTask,
   useWeekSchedule, useDeadlineAuthorizations, useGrantDeadlineAuthorizations,
-  useRevokeDeadlineAuthorization, useRemoveLesson, TERMINAL_JOB_STATUSES,
+  useRevokeDeadlineAuthorization, useRemoveLesson, useWeekOffers, TERMINAL_JOB_STATUSES,
 } from '../features/scheduling/data'
 import { usePrevalidation } from '../features/readiness/data'
 import { useBuildings, useClasses, useClassDetails, useRooms, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
@@ -56,6 +56,7 @@ const STALE_DRAFT_MESSAGE = (
   'Existem alterações mais recentes.\n\n'
   + 'Esta proposta já não pode ser aprovada. Gere uma nova proposta para continuar.'
 )
+const NO_WEEK_OFFERS = []
 
 const ELIGIBILITY_MESSAGES = {
   ACTIVE_JOB: 'Já existe um pedido de geração em curso.',
@@ -234,6 +235,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const [adminLessonLogSlot, setAdminLessonLogSlot] = useState(null)
   const [movingLesson, setMovingLesson] = useState(null)
   const [creatingLesson, setCreatingLesson] = useState(null)
+  const [createMode, setCreateMode] = useState(false)
   const [generationActionError, setGenerationActionError] = useState(null)
   const [generationConfirmation, setGenerationConfirmation] = useState(null)
   const [previewedProposalId, setPreviewedProposalId] = useState(null)
@@ -659,13 +661,37 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
     shown_room_id: slot.room.id,
   })
 
-  const canCreateLesson = viewMode === 'class'
+  const createModeAllowed = viewMode === 'class'
     && Boolean(classId)
-    && Boolean(weekGridVersions)
     && !readOnly
     && !isTutorial
     && !showingProposal
     && schedulerStatus?.publication_state === 'PUBLISHED'
+  const canCreateLesson = createModeAllowed && Boolean(weekGridVersions)
+  const createModeActive = createMode && createModeAllowed
+  const gridCreateMode = createModeActive && canCreateLesson
+
+  useEffect(() => {
+    if (!createModeAllowed && createMode) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setCreateMode(false)
+    }
+  }, [createModeAllowed, createMode])
+
+  const {
+    data: weekOffers,
+    isFetching: loadingWeekOffers,
+    isError: weekOffersError,
+    refetch: refetchWeekOffers,
+  } = useWeekOffers(classId, weekStart, { enabled: createModeActive })
+  const weekOfferSlots = Array.isArray(weekOffers) ? weekOffers : NO_WEEK_OFFERS
+  const hasPossibleWeekOffer = weekOfferSlots.some((slot) => (
+    (slot.offers ?? []).some((offer) => (offer.reasons?.length ?? 0) === 0)
+  ))
+  const showNoPossibleOffer = createModeActive
+    && !loadingWeekOffers
+    && Array.isArray(weekOffers)
+    && !hasPossibleWeekOffer
 
   let weekGridContent = <StatePanel state="empty" title="Escolha uma seleção" description="Selecione uma turma, professor ou sala para visualizar o horário da semana." />
 
@@ -688,6 +714,8 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
         rolesError={rolesEnabled && Boolean(rolesLoadError)}
         fitViewport
         {...(canCreateLesson ? { onCreateLesson: openCreateLesson } : {})}
+        createMode={gridCreateMode}
+        weekOffers={gridCreateMode ? weekOfferSlots : NO_WEEK_OFFERS}
       />
     )
   }
@@ -745,6 +773,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
           date={creatingLesson.date}
           startTime={creatingLesson.startTime}
           endTime={creatingLesson.endTime}
+          onCreated={() => setCreateMode(false)}
           onClose={() => setCreatingLesson(null)}
         />
       ) : null}
@@ -1058,7 +1087,37 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
             Grelha semanal
             {hasPendingDraft && <CBadge color="warning" className="ms-2">Proposta pendente</CBadge>}
           </span>
-          {loadingWeek && <CSpinner size="sm" className="text-secondary" />}
+          <div className="d-flex align-items-center gap-2">
+            {createModeActive && loadingWeekOffers && (
+              <span
+                role="status"
+                aria-label="A procurar horas possíveis…"
+                className="d-inline-flex align-items-center gap-2 small text-muted fw-normal"
+              >
+                <CSpinner
+                  size="sm"
+                  className="text-secondary"
+                  role="presentation"
+                  aria-hidden="true"
+                  visuallyHiddenLabel=""
+                />
+                A procurar horas possíveis…
+              </span>
+            )}
+            {loadingWeek && <CSpinner size="sm" className="text-secondary" />}
+            {(createModeActive || canCreateLesson) && (
+              <CButton
+                type="button"
+                color="primary"
+                variant="outline"
+                size="sm"
+                aria-pressed={createModeActive}
+                onClick={() => setCreateMode((active) => !active)}
+              >
+                {createModeActive ? 'Fechar' : 'Criar aula'}
+              </CButton>
+            )}
+          </div>
         </CCardHeader>
         <CCardBody className="p-0">
           {previewableProposalId != null && (
@@ -1066,6 +1125,33 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
               showingProposal={showingProposal}
               onChange={(show) => setPreviewedProposalId(show ? previewableProposalId : null)}
             />
+          )}
+          {showNoPossibleOffer && (
+            <div className="p-3 pb-0">
+              <FeedbackBanner tone="info">
+                Nenhuma hora desta semana aceita uma aula
+              </FeedbackBanner>
+            </div>
+          )}
+          {createModeActive && weekOffersError && (
+            <div className="p-3 pb-0">
+              <FeedbackBanner
+                tone="danger"
+                action={(
+                  <CButton
+                    type="button"
+                    color="secondary"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void refetchWeekOffers()}
+                  >
+                    Tentar novamente
+                  </CButton>
+                )}
+              >
+                Não foi possível carregar as horas possíveis desta semana.
+              </FeedbackBanner>
+            </div>
           )}
           {rolesLoadError && rolesEnabled && (
             <div className="p-3 pb-0">

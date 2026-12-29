@@ -81,6 +81,7 @@ import {
   useScheduleTaskStatus,
   useTeacherScheduleHorizon,
   useUndoLessonEdit,
+  useWeekOffers,
   useWeekSchedule,
 } from '../features/scheduling/data'
 import { useProgression } from '../features/progression/data'
@@ -1491,6 +1492,41 @@ describe('vertical feature data hooks', () => {
 
     await act(async () => { resolveNext(newWeek) })
     await waitFor(() => expect(read.result.current.data).toEqual(newWeek))
+  })
+
+  it('asks for the week offers of a class week under the lesson-edits root', async () => {
+    apiClient.get.mockResolvedValue([])
+    const { queryClient, wrapper } = createHarness()
+    const read = renderHook(() => useWeekOffers(4, '2026-09-14', { enabled: true }), { wrapper })
+
+    await waitFor(() => expect(read.result.current.isSuccess).toBe(true))
+    expect(apiClient.get).toHaveBeenCalledWith('/lesson-edits/week-offers', {
+      params: { class_id: 4, week_start: '2026-09-14' },
+    })
+    const query = queryClient.getQueryCache().find({
+      queryKey: ['lesson-edits', 'org-a', 'week-offers', 4, '2026-09-14'],
+    })
+    expect(query.options.staleTime).toBe(0)
+    expect(query.options.gcTime).toBe(60_000)
+  })
+
+  it('does not ask for week offers until create mode is enabled', async () => {
+    const { wrapper } = createHarness()
+    renderHook(() => useWeekOffers(4, '2026-09-14', { enabled: false }), { wrapper })
+
+    await waitFor(() => expect(apiClient.get).not.toHaveBeenCalled())
+  })
+
+  it('refreshes the week offers after creating a lesson', async () => {
+    const key = ['lesson-edits', 'org-a', 'week-offers', 4, '2026-09-14']
+    const { queryClient, wrapper } = createHarness()
+    queryClient.setQueryData(key, [])
+    apiClient.post.mockResolvedValueOnce({ edit_id: 1, lesson: null, notices: [] })
+    const mutation = renderHook(() => useCreateLesson(), { wrapper })
+
+    await act(() => mutation.result.current.mutateAsync({ assignment_id: 21 }))
+
+    expect(queryClient.getQueryState(key).isInvalidated).toBe(true)
   })
 
   it('refreshes the timetable, and not the places, when the lesson to move no longer exists', async () => {

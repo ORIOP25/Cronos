@@ -2844,6 +2844,15 @@ class LessonOfferRead(BaseModel):
     notices: list[str]
 
 
+class LessonWeekOfferSlotRead(BaseModel):
+    """As ofertas para uma hora vazia da semana da turma (W02)."""
+
+    date: date
+    start_time: time
+    end_time: time
+    offers: list[LessonOfferRead]
+
+
 class LessonEditResult(BaseModel):
     edit_id: int
     lesson: EditedLessonRead | None

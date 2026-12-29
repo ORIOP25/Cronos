@@ -120,7 +120,12 @@ test('admin registar falta for a whole week, accepts the suggestions and decides
       })),
     })
 
+    // Place generated lessons starting next Monday so a future whole week always exists.
+    const nextMonday = addDays(weekStartOf(today), 7)
     await apiRequest(page, 'POST', '/school/settings/', {
+      school_start_date: nextMonday,
+      school_hard_end_date: addDays(nextMonday, 60),
+      preferred_end_date: addDays(nextMonday, 60),
       lesson_logs_enabled: true,
       lesson_approval_enabled: true,
     })
