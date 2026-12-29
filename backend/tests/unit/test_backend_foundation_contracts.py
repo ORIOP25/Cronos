@@ -167,6 +167,7 @@ def test_tenant_audit_columns_reference_memberships() -> None:
         "progress_ledger_entry": {"created_by_membership_id"},
         "school_rule": {"created_by_membership_id"},
         "student_group": {"created_by_membership_id"},
+        "schedule_export": {"created_by_membership_id"},
     }
 
     for table_name, column_names in audit_columns.items():

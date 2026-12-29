@@ -206,7 +206,13 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
-    expose_headers=[REQUEST_ID_HEADER],
+    expose_headers=[
+        REQUEST_ID_HEADER,
+        "Content-Disposition",
+        "X-Export-Revision",
+        "X-Export-SHA256",
+        "X-Export-Unpublished-Warning",
+    ],
 )
 
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import math
 import re
+from collections import defaultdict
+from collections.abc import Collection
 from datetime import date, time, timedelta
 from typing import Any
 
@@ -762,8 +764,8 @@ async def _week_timeslots(
     return sorted(blocks.values(), key=lambda item: (item.day_of_week, item.start_time, item.id))
 
 
-async def _meetings_in_week(
-    db: AsyncSession, organization_id: int, teacher_id: int, week_start: date
+async def _week_meetings(
+    db: AsyncSession, organization_id: int, week_start: date
 ) -> list[tuple[models.SchoolMeeting, list[int]]]:
     week_end = week_start + timedelta(days=6)
     meetings = list(
@@ -808,24 +810,44 @@ async def _meetings_in_week(
                 participants = resolve_participant_teacher_ids("ALL_EXCEPT", stored, all_teachers)
             else:
                 participants = resolve_participant_teacher_ids("LISTED", stored, [])
-        if teacher_id in participants:
-            result.append((meeting, participants))
+        result.append((meeting, participants))
     return result
 
 
-async def teacher_role_week(
+async def teachers_role_week(
     db: AsyncSession,
     organization_id: int,
-    teacher_id: int,
     week_start: date,
     *,
+    teacher_ids: Collection[int] | None = None,
     max_date: date | None = None,
-) -> schemas.TeacherRoleWeekRead:
-    teacher = await _require_teacher(db, organization_id, teacher_id)
+) -> dict[int, schemas.TeacherRoleWeekRead]:
+    """Weekly roles of several teachers with a constant number of SQL statements."""
     week_start = week_start - timedelta(days=week_start.weekday())
-    week = alternation_week(week_start, teacher.availability_alternation_start)
-    timeslots = await _week_timeslots(db, organization_id, week_start)
+    teachers_query = select(models.Teacher).where(models.Teacher.organization_id == organization_id)
+    requested: list[int] | None = None
+    if teacher_ids is not None:
+        requested = list(dict.fromkeys(teacher_ids))
+        if not requested:
+            return {}
+        teachers_query = teachers_query.where(models.Teacher.id.in_(requested))
+    teachers = list((await db.scalars(teachers_query.order_by(models.Teacher.id))).all())
+    if requested is not None:
+        found_ids = {teacher.id for teacher in teachers}
+        for teacher_id in requested:
+            if teacher_id not in found_ids:
+                raise _teacher_not_found(teacher_id, organization_id)
+    if not teachers:
+        return {}
 
+    teacher_by_id = {teacher.id: teacher for teacher in teachers}
+    teacher_keys = list(teacher_by_id)
+    teacher_weeks = {
+        teacher.id: alternation_week(week_start, teacher.availability_alternation_start)
+        for teacher in teachers
+    }
+    week_values = sorted(set(teacher_weeks.values()))
+    timeslots = await _week_timeslots(db, organization_id, week_start)
     role_types = {
         role_type.id: role_type
         for role_type in (
@@ -836,24 +858,25 @@ async def teacher_role_week(
             )
         ).all()
     }
-    roles = list(
-        (
-            await db.scalars(
-                select(models.TeacherRole)
-                .where(
-                    models.TeacherRole.organization_id == organization_id,
-                    models.TeacherRole.teacher_id == teacher_id,
-                )
-                .order_by(models.TeacherRole.id)
+    roles_by_teacher: dict[int, list[models.TeacherRole]] = defaultdict(list)
+    for role in (
+        await db.scalars(
+            select(models.TeacherRole)
+            .where(
+                models.TeacherRole.organization_id == organization_id,
+                models.TeacherRole.teacher_id.in_(teacher_keys),
             )
-        ).all()
-    )
+            .order_by(models.TeacherRole.id)
+        )
+    ).all():
+        roles_by_teacher[role.teacher_id].append(role)
 
-    protected_entries: list[schemas.TeacherRoleWeekEntry] = []
-    occupied_intervals: list[tuple[int, time, time]] = []
-    protected_slots = (
+    protected_by_teacher: dict[int, list[tuple[models.TeacherRoleSlot, models.Timeslot]]] = (
+        defaultdict(list)
+    )
+    for slot, timeslot, owner_teacher_id in (
         await db.execute(
-            select(models.TeacherRoleSlot, models.Timeslot)
+            select(models.TeacherRoleSlot, models.Timeslot, models.TeacherRole.teacher_id)
             .join(
                 models.TeacherRole,
                 (models.TeacherRole.id == models.TeacherRoleSlot.teacher_role_id)
@@ -867,9 +890,9 @@ async def teacher_role_week(
             .where(
                 models.TeacherRoleSlot.organization_id == organization_id,
                 models.TeacherRole.organization_id == organization_id,
-                models.TeacherRole.teacher_id == teacher_id,
+                models.TeacherRole.teacher_id.in_(teacher_keys),
                 models.TeacherRole.protected.is_(True),
-                models.TeacherRoleSlot.week == week,
+                models.TeacherRoleSlot.week.in_(week_values),
             )
             .order_by(
                 models.Timeslot.day_of_week,
@@ -877,7 +900,123 @@ async def teacher_role_week(
                 models.TeacherRoleSlot.id,
             )
         )
-    ).all()
+    ).all():
+        if slot.week == teacher_weeks[owner_teacher_id]:
+            protected_by_teacher[owner_teacher_id].append((slot, timeslot))
+
+    week_meetings = await _week_meetings(db, organization_id, week_start)
+    if max_date is not None:
+        week_meetings = [item for item in week_meetings if item[0].date <= max_date]
+    lessons = (
+        await operations.week_schedule(
+            db,
+            organization_id,
+            week_start=week_start,
+            class_id=None,
+            teacher_id=None,
+        )
+        or []
+    )
+    if max_date is not None:
+        lessons = [
+            lesson
+            for lesson in lessons
+            if (lesson.get("date") is None)
+            or (
+                lesson["date"]
+                if isinstance(lesson["date"], date)
+                else date.fromisoformat(str(lesson["date"]))
+            )
+            <= max_date
+        ]
+    lessons_by_teacher: dict[int, list[dict]] = defaultdict(list)
+    for lesson in lessons:
+        teacher_info = lesson.get("teacher")
+        if teacher_info is not None and teacher_info.get("id") in teacher_by_id:
+            lessons_by_teacher[teacher_info["id"]].append(lesson)
+
+    availability_by_teacher: dict[int, dict[int, int]] = defaultdict(dict)
+    for availability_teacher_id, availability_week, timeslot_id, score in (
+        await db.execute(
+            select(
+                models.Availability.teacher_id,
+                models.Availability.week,
+                models.Availability.timeslot_id,
+                models.Availability.score,
+            ).where(
+                models.Availability.organization_id == organization_id,
+                models.Availability.teacher_id.in_(teacher_keys),
+                models.Availability.week.in_(week_values),
+            )
+        )
+    ).all():
+        if availability_week == teacher_weeks[availability_teacher_id]:
+            availability_by_teacher[availability_teacher_id][timeslot_id] = score
+
+    weeks_per_year = await db.scalar(
+        select(models.OrganizationGridSettings.role_weeks_per_year).where(
+            models.OrganizationGridSettings.organization_id == organization_id
+        )
+    )
+    weeks_per_year = int(weeks_per_year or 40)
+
+    result: dict[int, schemas.TeacherRoleWeekRead] = {}
+    for teacher_id in teacher_keys:
+        result[teacher_id] = _teacher_role_week_read(
+            teacher=teacher_by_id[teacher_id],
+            week_start=week_start,
+            week=teacher_weeks[teacher_id],
+            timeslots=timeslots,
+            role_types=role_types,
+            roles=roles_by_teacher.get(teacher_id, []),
+            protected_slots=protected_by_teacher.get(teacher_id, []),
+            meetings=[
+                (meeting, participants)
+                for meeting, participants in week_meetings
+                if teacher_id in participants
+            ],
+            lessons=lessons_by_teacher.get(teacher_id, []),
+            availability=availability_by_teacher.get(teacher_id, {}),
+            weeks_per_year=weeks_per_year,
+        )
+    return result
+
+
+async def teacher_role_week(
+    db: AsyncSession,
+    organization_id: int,
+    teacher_id: int,
+    week_start: date,
+    *,
+    max_date: date | None = None,
+) -> schemas.TeacherRoleWeekRead:
+    return (
+        await teachers_role_week(
+            db,
+            organization_id,
+            week_start=week_start,
+            teacher_ids=[teacher_id],
+            max_date=max_date,
+        )
+    )[teacher_id]
+
+
+def _teacher_role_week_read(
+    *,
+    teacher: models.Teacher,
+    week_start: date,
+    week: int,
+    timeslots: list[models.Timeslot],
+    role_types: dict[int, models.SchoolRoleType],
+    roles: list[models.TeacherRole],
+    protected_slots: list[tuple[models.TeacherRoleSlot, models.Timeslot]],
+    meetings: list[tuple[models.SchoolMeeting, list[int]]],
+    lessons: list[dict],
+    availability: dict[int, int],
+    weeks_per_year: int,
+) -> schemas.TeacherRoleWeekRead:
+    protected_entries: list[schemas.TeacherRoleWeekEntry] = []
+    occupied_intervals: list[tuple[int, time, time]] = []
     role_by_id = {role.id: role for role in roles}
     for slot, timeslot in protected_slots:
         role = role_by_id.get(slot.teacher_role_id)
@@ -900,9 +1039,6 @@ async def teacher_role_week(
             )
         )
 
-    meetings = await _meetings_in_week(db, organization_id, teacher_id, week_start)
-    if max_date is not None:
-        meetings = [item for item in meetings if item[0].date <= max_date]
     meeting_entries = [
         schemas.TeacherRoleWeekEntry(
             kind="meeting",
@@ -934,28 +1070,6 @@ async def teacher_role_week(
             meeting.role_type_id, 0
         ) + _minutes_between(meeting.start_time, meeting.end_time)
 
-    lessons = (
-        await operations.week_schedule(
-            db,
-            organization_id,
-            week_start=week_start,
-            class_id=None,
-            teacher_id=teacher_id,
-        )
-        or []
-    )
-    if max_date is not None:
-        lessons = [
-            lesson
-            for lesson in lessons
-            if (lesson.get("date") is None)
-            or (
-                lesson["date"]
-                if isinstance(lesson["date"], date)
-                else date.fromisoformat(str(lesson["date"]))
-            )
-            <= max_date
-        ]
     for lesson in lessons:
         info = lesson.get("timeslot") or {}
         lesson_start = _parse_hhmm(info.get("start_time"))
@@ -963,18 +1077,6 @@ async def teacher_role_week(
         if lesson_start is None or lesson_end is None:
             continue
         occupied_intervals.append((int(info.get("day_of_week", -1)), lesson_start, lesson_end))
-
-    availability = dict(
-        (
-            await db.execute(
-                select(models.Availability.timeslot_id, models.Availability.score).where(
-                    models.Availability.organization_id == organization_id,
-                    models.Availability.teacher_id == teacher_id,
-                    models.Availability.week == week,
-                )
-            )
-        ).all()
-    )
 
     def is_occupied(timeslot: models.Timeslot) -> bool:
         return _is_occupied(
@@ -1004,12 +1106,6 @@ async def teacher_role_week(
         candidates.append((rank, timeslot))
     candidates.sort(key=lambda item: (item[0], item[1].day_of_week, item[1].start_time, item[1].id))
 
-    weeks_per_year = await db.scalar(
-        select(models.OrganizationGridSettings.role_weeks_per_year).where(
-            models.OrganizationGridSettings.organization_id == organization_id
-        )
-    )
-    weeks_per_year = int(weeks_per_year or 40)
     role_entries: list[schemas.TeacherRoleWeekEntry] = []
     for role in roles:
         if role.protected:
@@ -1055,7 +1151,7 @@ async def teacher_role_week(
             )
 
     return schemas.TeacherRoleWeekRead(
-        teacher_id=teacher_id,
+        teacher_id=teacher.id,
         week_start=week_start,
         week=week,
         entries=[*protected_entries, *meeting_entries, *role_entries],

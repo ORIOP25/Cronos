@@ -3806,3 +3806,38 @@ class SchoolRulePreviewRead(BaseModel):
     affected_lessons: int
     conflicts: list[SchoolRuleConflictRead]
     weeks: list[SchoolRuleWeekRead] = Field(default_factory=list)
+
+
+class ExportPdfRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    date_from: date
+    date_to: date
+    mode: Literal["classes", "teachers", "zip"]
+    class_id: int | None = None
+    teacher_id: int | None = None
+
+
+class ExportHistoryRead(BaseModel):
+    exported_by_name: str | None
+    export_kind: str
+    date_from: date
+    date_to: date
+    revision_number: int
+    sha256: str
+    file_size_bytes: int
+    file_name: str
+    created_at: datetime
+
+
+class ExportContextRead(BaseModel):
+    date_from: date
+    date_to: date
+    published_until: date | None = None
+    publish_by_periods_enabled: bool
+    unpublished_warning: bool
+    show_building: bool
+    revision_number: int
+    active_class_count: int
+    active_teacher_count: int
+    history: list[ExportHistoryRead] = Field(default_factory=list)

@@ -46,6 +46,16 @@ async def get_db() -> AsyncGenerator:
             raise
 
 
+async def flush_and_commit_for_export(db: AsyncSession) -> None:
+    """Commit the current transaction before waiting on a slow export lock or releasing it."""
+    await db.commit()
+
+
+async def resume_tenant_context(db: AsyncSession, organization_id: int) -> None:
+    """Re-apply transaction-local RLS tenant context after committing a read transaction."""
+    await set_async_tenant_context(db, organization_id)
+
+
 # --- CLERK AUTH ---
 def get_clerk_gateway(request: Request) -> ClerkGateway:
     return request.app.state.clerk

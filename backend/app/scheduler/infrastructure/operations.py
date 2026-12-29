@@ -619,34 +619,84 @@ async def week_schedule(
         {row[0].stable_key for row in rows} | {row[1].stable_key for row in block_rows},
     )
     joint_keys = {key for key, members in joint_members.items() if len(members) > 1}
-    buildings = {
-        row.id: row
-        for row in (
+    building_models = list(
+        (
             await db.scalars(
                 select(models.SchoolBuilding).where(
                     models.SchoolBuilding.organization_id == organization_id
                 )
             )
         ).all()
-    }
-    timeslot_cache: dict[tuple[int, date], dict[tuple[int, time, time], int]] = {}
-    building_cache: dict[tuple[int, date], int | None] = {}
+    )
+    buildings = {row.id: row for row in building_models}
+    has_own_grid = {row.id: row.has_own_grid for row in building_models}
+    class_ids = {row[4].id for row in rows} | {row[5].id for row in block_rows}
+    class_buildings: dict[int, int | None] = {}
+    class_day_overrides: dict[int, list[models.ClassBuildingDay]] = defaultdict(list)
+    if class_ids:
+        class_buildings = dict(
+            (
+                await db.execute(
+                    select(models.Class.id, models.Class.building_id).where(
+                        models.Class.organization_id == organization_id,
+                        models.Class.id.in_(class_ids),
+                    )
+                )
+            ).all()
+        )
+        for day_override in (
+            await db.scalars(
+                select(models.ClassBuildingDay)
+                .where(
+                    models.ClassBuildingDay.organization_id == organization_id,
+                    models.ClassBuildingDay.class_id.in_(class_ids),
+                    or_(
+                        models.ClassBuildingDay.valid_from.is_(None),
+                        models.ClassBuildingDay.valid_from <= week_end,
+                    ),
+                    or_(
+                        models.ClassBuildingDay.valid_until.is_(None),
+                        models.ClassBuildingDay.valid_until >= week_start,
+                    ),
+                )
+                .order_by(models.ClassBuildingDay.id)
+            )
+        ).all():
+            class_day_overrides[day_override.class_id].append(day_override)
+
+    def _building_id_for(class_db_id: int, on_date: date) -> int | None:
+        class_building_id = class_buildings.get(class_db_id)
+        if class_building_id is None:
+            return None
+        override = next(
+            (
+                day_override.building_id
+                for day_override in class_day_overrides.get(class_db_id, ())
+                if day_override.weekday == on_date.weekday()
+                and (day_override.valid_from is None or day_override.valid_from <= on_date)
+                and (day_override.valid_until is None or day_override.valid_until >= on_date)
+            ),
+            None,
+        )
+        building_id = override or class_building_id
+        if has_own_grid.get(building_id) is False:
+            return class_building_id
+        return building_id
+
+    grid_cache: dict[tuple[int | None, date], dict[tuple[int, time, time], int]] = {}
 
     async def _timeslots_for(class_db_id: int, on_date: date) -> dict[tuple[int, time, time], int]:
-        key = (class_db_id, on_date)
-        if key not in timeslot_cache:
-            timeslot_cache[key] = await class_grid_timeslot_ids(
-                db, organization_id, class_db_id, on_date
+        building_id = _building_id_for(class_db_id, on_date)
+        key = (building_id, on_date)
+        if key not in grid_cache:
+            resolved = await grid_version_service.resolve_grid(
+                db, organization_id, on_date, building_id=building_id
             )
-        return timeslot_cache[key]
-
-    async def _building_id_for(class_db_id: int, on_date: date) -> int | None:
-        key = (class_db_id, on_date)
-        if key not in building_cache:
-            building_cache[key] = await class_grid_building_id(
-                db, organization_id, class_db_id, on_date
-            )
-        return building_cache[key]
+            grid_cache[key] = {
+                (block.day_of_week, block.start_time, block.end_time): block.id
+                for block in resolved.blocks
+            }
+        return grid_cache[key]
 
     def _building_payload(building_id: int | None) -> dict | None:
         building = buildings.get(building_id) if building_id is not None else None
@@ -696,7 +746,7 @@ async def week_schedule(
         building_id = (
             room.building_id
             if room is not None
-            else await _building_id_for(class_model.id, lesson.school_date)
+            else _building_id_for(class_model.id, lesson.school_date)
         )
         position = slices_by_lesson.get(lesson.id, [])
         module_id = position[0][1].id if position else None
@@ -809,7 +859,7 @@ async def week_schedule(
             building_id = (
                 room.building_id
                 if room is not None
-                else await _building_id_for(class_model.id, block.date)
+                else _building_id_for(class_model.id, block.date)
             )
             lesson_finished = execution_allowed(moment, source_lesson.ends_at)
             pending = block.execution_status == models.OperationalBlockExecutionStatus.PENDING_LOG
@@ -923,8 +973,10 @@ async def week_schedule(
                 seen.add(key)
             deduped.append(slot)
         slots = deduped
-    for slot in slots:
-        slot.pop("_stable_key", None)
+    # Whole-school reads keep the key that joins the rows of a joint lesson (W12).
+    if class_id is not None or teacher_id is not None or room_id is not None:
+        for slot in slots:
+            slot.pop("_stable_key", None)
     if is_preview:
         return [_as_proposal_preview(slot) for slot in slots]
     return slots

@@ -1,13 +1,21 @@
 from contextlib import contextmanager
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
+import pytest
 from sqlalchemy import delete, event, select, update
 
 from app import models, schemas
+from app.core.exceptions import AppError
+from app.scheduler.domain.availability_marks import LESSONS_SCORE, ROLES_SCORE
 from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
 from app.scheduler.infrastructure.curriculum import sync_curricular_projection
-from app.scheduler.infrastructure.models import CurricularRequirement, SchedulerLessonLogV1
+from app.scheduler.infrastructure.models import (
+    CurricularAssignment,
+    CurricularRequirement,
+    SchedulerLessonLogV1,
+)
 from app.scheduler.infrastructure.operations import week_schedule
 from app.scheduler.infrastructure.progress import (
     load_executed_minutes,
@@ -18,7 +26,9 @@ from app.services import (
     bulk_import_service,
     class_service,
     dashboard_service,
+    grid_version_service,
     member_service,
+    role_service,
     room_service,
     room_type_service,
     teacher_service,
@@ -1350,3 +1360,674 @@ async def test_teacher_progress_statement_count_does_not_grow_with_classes(db_se
         assert module["hours_completed"] == (1.0 if row["class_name"] == "A" else 0)
         assert module["hours_debt"] == 0
     assert three_class_count == one_class_count
+
+
+def _lisbon_interval(day: date, hour: int) -> tuple[datetime, datetime]:
+    start = datetime.combine(day, time(hour), tzinfo=ZoneInfo("Europe/Lisbon")).astimezone(UTC)
+    return start, start + timedelta(hours=1)
+
+
+async def _add_week_grid(db_session, organization_id: int, building_id: int, blocks: dict):
+    version = models.GridVersion(
+        organization_id=organization_id,
+        building_id=building_id,
+        effective_date=date(2026, 9, 1),
+        state=models.GridVersionState.ACTIVE,
+    )
+    db_session.add(version)
+    await db_session.flush()
+    slots: dict[str, models.Timeslot] = {}
+    for key, (weekday, start, end) in blocks.items():
+        slot = models.Timeslot(
+            organization_id=organization_id,
+            grid_version_id=version.id,
+            day_of_week=weekday,
+            start_time=start,
+            end_time=end,
+        )
+        db_session.add(slot)
+        slots[key] = slot
+    await db_session.flush()
+    return slots
+
+
+async def test_week_schedule_school_statement_count_does_not_grow_with_classes(db_session):
+    """F6-R35/W12: a leitura da escola inteira gasta o mesmo com 3 e com 37 turmas."""
+    seed = await seed_v1_assignment(
+        db_session, clerk_user_id="week_scale_admin", clerk_org_id="week_scale_org"
+    )
+    organization_id = seed.organization.id
+    monday = date(2026, 9, 21)
+    tuesday = date(2026, 9, 22)
+    wednesday = date(2026, 9, 23)
+    thursday = date(2026, 9, 24)
+    moment = datetime(2026, 9, 21, 8, tzinfo=UTC)
+    sede = await grid_version_service.read_building(db_session, organization_id, None)
+    assert sede is not None
+    polo = models.SchoolBuilding(
+        organization_id=organization_id,
+        name="Polo",
+        code="P",
+        has_own_grid=True,
+        sort_order=1,
+    )
+    exterior = models.SchoolBuilding(
+        organization_id=organization_id,
+        name="Exterior",
+        code="E",
+        has_own_grid=False,
+        sort_order=2,
+    )
+    db_session.add_all((polo, exterior))
+    await db_session.flush()
+    seed.class_.building_id = sede.id
+    seed.room.building_id = sede.id
+    await db_session.flush()
+    sede_slots = await _add_week_grid(
+        db_session,
+        organization_id,
+        sede.id,
+        {
+            "mon": (0, time(9), time(10)),
+            "mon10": (0, time(10), time(11)),
+            "tue": (1, time(9), time(10)),
+            "wed": (2, time(9), time(10)),
+            "thu": (3, time(9), time(10)),
+        },
+    )
+    polo_slots = await _add_week_grid(
+        db_session,
+        organization_id,
+        polo.id,
+        {
+            "tue": (1, time(9), time(10)),
+            "wed": (2, time(9), time(10)),
+            "thu": (3, time(9), time(10)),
+        },
+    )
+    version = await add_version(db_session, seed, status="ACTIVE")
+    class_b, assignment_b, _link_b = await add_class_sharing_subject(
+        db_session, seed, name="B", module_minutes=100
+    )
+    class_b.building_id = sede.id
+    class_c, assignment_c, _link_c = await add_class_sharing_subject(
+        db_session, seed, name="C", module_minutes=100
+    )
+    class_c.building_id = sede.id
+    db_session.add_all(
+        (
+            models.ClassBuildingDay(
+                organization_id=organization_id,
+                class_id=seed.class_.id,
+                building_id=polo.id,
+                weekday=2,
+            ),
+            # B: Monday's window starts after this Monday; Wednesday's ended before it.
+            models.ClassBuildingDay(
+                organization_id=organization_id,
+                class_id=class_b.id,
+                building_id=polo.id,
+                weekday=0,
+                valid_from=date(2026, 9, 22),
+            ),
+            models.ClassBuildingDay(
+                organization_id=organization_id,
+                class_id=class_b.id,
+                building_id=polo.id,
+                weekday=2,
+                valid_from=date(2026, 9, 1),
+                valid_until=date(2026, 9, 22),
+            ),
+            # C: an exterior venue without a grid, and a Thursday window inside the week.
+            models.ClassBuildingDay(
+                organization_id=organization_id,
+                class_id=class_c.id,
+                building_id=exterior.id,
+                weekday=1,
+            ),
+            models.ClassBuildingDay(
+                organization_id=organization_id,
+                class_id=class_c.id,
+                building_id=polo.id,
+                weekday=3,
+                valid_from=date(2026, 9, 24),
+                valid_until=date(2026, 9, 25),
+            ),
+        )
+    )
+    monday_start, monday_end = _lisbon_interval(monday, 9)
+    monday_late_start, monday_late_end = _lisbon_interval(monday, 10)
+    tuesday_start, tuesday_end = _lisbon_interval(tuesday, 9)
+    wednesday_start, wednesday_end = _lisbon_interval(wednesday, 9)
+    thursday_start, thursday_end = _lisbon_interval(thursday, 9)
+    joint_a = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="joint-scale",
+        school_date=monday,
+        start=monday_late_start,
+        end=monday_late_end,
+    )
+    joint_b = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="joint-scale",
+        school_date=monday,
+        start=monday_late_start,
+        end=monday_late_end,
+        assignment_id=assignment_b.id,
+    )
+    await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="a-mon",
+        school_date=monday,
+        start=monday_start,
+        end=monday_end,
+    )
+    await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="a-wed",
+        school_date=wednesday,
+        start=wednesday_start,
+        end=wednesday_end,
+    )
+    b_mon = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="b-mon",
+        school_date=monday,
+        start=monday_start,
+        end=monday_end,
+        assignment_id=assignment_b.id,
+    )
+    await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="b-wed",
+        school_date=wednesday,
+        start=wednesday_start,
+        end=wednesday_end,
+        assignment_id=assignment_b.id,
+    )
+    c_tue = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="c-tue",
+        school_date=tuesday,
+        start=tuesday_start,
+        end=tuesday_end,
+        assignment_id=assignment_c.id,
+    )
+    c_thu = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="c-thu",
+        school_date=thursday,
+        start=thursday_start,
+        end=thursday_end,
+        assignment_id=assignment_c.id,
+    )
+    substitute = await create_teacher_profile(
+        db_session, organization_id=organization_id, name="Prof. Substituto"
+    )
+    joint_blocks: list[models.OperationalScheduleBlock] = []
+    for lesson, class_model in ((joint_a, seed.class_), (joint_b, class_b)):
+        substitute_assignment = CurricularAssignment(
+            organization_id=organization_id,
+            school_year_id=seed.year.id,
+            class_id=class_model.id,
+            subject_id=seed.subject.id,
+            teacher_id=substitute.id,
+        )
+        log = SchedulerLessonLogV1(
+            organization_id=organization_id,
+            school_year_id=seed.year.id,
+            lesson_id=lesson.id,
+            status="OCCURRENCE",
+            decision="SUBSTITUTED",
+            decided_at=moment,
+            decided_by_membership_id=seed.membership.id,
+            logged_by_membership_id=seed.membership.id,
+            logged_at=moment,
+            revision=1,
+            created_at=moment,
+            updated_at=moment,
+        )
+        db_session.add_all((substitute_assignment, log))
+        await db_session.flush()
+        block = models.OperationalScheduleBlock(
+            organization_id=organization_id,
+            origin_kind=models.OperationalBlockOrigin.V1,
+            source_v1_lesson_log_id=log.id,
+            substitute_curricular_assignment_id=substitute_assignment.id,
+            date=monday,
+            timeslot_id=sede_slots["mon10"].id,
+            room_id=seed.room.id,
+            class_id=class_model.id,
+            teacher_id=substitute.id,
+            subject_id=seed.subject.id,
+            module_id=seed.module.id,
+            status=models.OperationalBlockStatus.ACTIVE,
+            execution_status=models.OperationalBlockExecutionStatus.PENDING_LOG,
+            created_by_membership_id=seed.membership.id,
+        )
+        db_session.add(block)
+        await db_session.flush()
+        joint_blocks.append(block)
+    block_a, block_b = joint_blocks
+    await db_session.commit()
+
+    async def read_school_week() -> list[dict]:
+        return await week_schedule(
+            db_session,
+            organization_id,
+            week_start=monday,
+            class_id=None,
+            teacher_id=None,
+            room_id=None,
+            today=monday,
+            now_utc=moment,
+        )
+
+    with _statement_counter(db_session) as statements:
+        three_class_slots = await read_school_week()
+    three_class_statements = len(statements)
+
+    class_a_slots = await week_schedule(
+        db_session,
+        organization_id,
+        week_start=monday,
+        class_id=seed.class_.id,
+        teacher_id=None,
+        today=monday,
+        now_utc=moment,
+    )
+    assert [
+        slot["timeslot"]["id"] for slot in class_a_slots if slot["date"] == wednesday.isoformat()
+    ] == [polo_slots["wed"].id]
+    assert [
+        slot["timeslot"]["id"]
+        for slot in three_class_slots
+        if slot["class_info"] is not None
+        and slot["class_info"]["id"] == class_b.id
+        and slot["date"] == wednesday.isoformat()
+    ] == [sede_slots["wed"].id]
+    assert [
+        slot["timeslot"]["id"]
+        for slot in three_class_slots
+        if slot["scheduler_lesson_id"] == b_mon.id
+    ] == [sede_slots["mon"].id]
+    class_c_slots = {
+        slot["scheduler_lesson_id"]: slot
+        for slot in await week_schedule(
+            db_session,
+            organization_id,
+            week_start=monday,
+            class_id=class_c.id,
+            teacher_id=None,
+            today=monday,
+            now_utc=moment,
+        )
+    }
+    assert class_c_slots[c_tue.id]["timeslot"]["id"] == sede_slots["tue"].id
+    assert class_c_slots[c_tue.id]["building"]["id"] == sede.id
+    assert class_c_slots[c_thu.id]["timeslot"]["id"] == polo_slots["thu"].id
+
+    for index in range(34):
+        extra_class, extra_assignment, _link = await add_class_sharing_subject(
+            db_session, seed, name=f"T{index:02d}", module_minutes=100
+        )
+        extra_class.building_id = sede.id
+        await add_lesson(
+            db_session,
+            seed,
+            version,
+            stable_key=f"extra-{index}-mon",
+            school_date=monday,
+            start=monday_start,
+            end=monday_end,
+            assignment_id=extra_assignment.id,
+        )
+        await add_lesson(
+            db_session,
+            seed,
+            version,
+            stable_key=f"extra-{index}-wed",
+            school_date=wednesday,
+            start=wednesday_start,
+            end=wednesday_end,
+            assignment_id=extra_assignment.id,
+        )
+    await db_session.commit()
+
+    with _statement_counter(db_session) as statements:
+        thirty_seven_class_slots = await read_school_week()
+    thirty_seven_class_statements = len(statements)
+
+    assert thirty_seven_class_statements == three_class_statements, (
+        f"3 turmas: {three_class_statements} consultas; "
+        f"37 turmas: {thirty_seven_class_statements} consultas"
+    )
+
+    first_two_class_ids = {seed.class_.id, class_b.id}
+
+    def slots_by_lesson(slots: list[dict]) -> dict[int, dict]:
+        return {
+            slot["scheduler_lesson_id"]: slot
+            for slot in slots
+            if slot["class_info"] is not None and slot["class_info"]["id"] in first_two_class_ids
+        }
+
+    assert slots_by_lesson(thirty_seven_class_slots) == slots_by_lesson(three_class_slots)
+
+    joint_rows = [slot for slot in three_class_slots if slot.get("_stable_key") == "joint-scale"]
+    assert len(joint_rows) == 2
+    assert {row["block_source"] for row in joint_rows} == {"operational"}
+    assert {row["operational_block_id"] for row in joint_rows} == {block_a.id, block_b.id}
+    assert {
+        frozenset(info["lesson_db_id"] for info in row["class_infos"]) for row in joint_rows
+    } == {frozenset({joint_a.id, joint_b.id})}
+    assert joint_rows[0]["class_infos"] == joint_rows[1]["class_infos"]
+
+    for class_id in (seed.class_.id, class_b.id):
+        filtered = await week_schedule(
+            db_session,
+            organization_id,
+            week_start=monday,
+            class_id=class_id,
+            teacher_id=None,
+            today=monday,
+            now_utc=moment,
+        )
+        whole = [
+            slot
+            for slot in three_class_slots
+            if slot["class_info"] is not None and slot["class_info"]["id"] == class_id
+        ]
+        assert all("_stable_key" in slot for slot in whole)
+        assert [
+            {key: value for key, value in slot.items() if key != "_stable_key"} for slot in whole
+        ] == filtered
+
+    class_a_by_lesson = {slot["scheduler_lesson_id"]: slot for slot in class_a_slots}
+    whole_a_by_lesson = {
+        slot["scheduler_lesson_id"]: slot
+        for slot in three_class_slots
+        if slot["class_info"] is not None and slot["class_info"]["id"] == seed.class_.id
+    }
+    assert set(whole_a_by_lesson) == set(class_a_by_lesson)
+    for lesson_id, class_slot in class_a_by_lesson.items():
+        whole_slot = whole_a_by_lesson[lesson_id]
+        assert set(whole_slot) == set(class_slot) | {"_stable_key"}
+        assert {
+            key: value for key, value in whole_slot.items() if key != "_stable_key"
+        } == class_slot
+
+
+async def _add_plain_teachers(db_session, organization_id: int, count: int, prefix: str):
+    accounts = [
+        models.User(email=f"{prefix}-{index}@test.invalid", name=f"{prefix} {index}")
+        for index in range(count)
+    ]
+    db_session.add_all(accounts)
+    await db_session.flush()
+    memberships = [
+        models.OrganizationMembership(
+            organization_id=organization_id,
+            account_id=account.id,
+            organization_display_name=account.name,
+            lifecycle_status=models.MembershipLifecycleStatus.active,
+            access_status=models.MembershipAccessStatus.none,
+            teacher_access_mode=models.TeacherAccessMode.scheduler_only,
+            can_admin=False,
+            can_teach=True,
+        )
+        for account in accounts
+    ]
+    db_session.add_all(memberships)
+    await db_session.flush()
+    teachers = [
+        models.Teacher(
+            organization_id=organization_id,
+            organization_membership_id=membership.id,
+            availability_submitted=True,
+        )
+        for membership in memberships
+    ]
+    db_session.add_all(teachers)
+    await db_session.flush()
+    return teachers
+
+
+async def _seed_role_week_rows(
+    db_session, organization_id: int, teacher_ids: list[int], role_type_id: int, slots: dict
+):
+    protected_roles: list[models.TeacherRole] = []
+    roles: list[models.TeacherRole] = []
+    for teacher_id in teacher_ids:
+        protected = models.TeacherRole(
+            organization_id=organization_id,
+            teacher_id=teacher_id,
+            role_type_id=role_type_id,
+            annual_minutes=2400,
+            protected=True,
+            source="manual",
+        )
+        normal = models.TeacherRole(
+            organization_id=organization_id,
+            teacher_id=teacher_id,
+            role_type_id=role_type_id,
+            annual_minutes=4800,
+            protected=False,
+            source="manual",
+        )
+        protected_roles.append(protected)
+        roles.extend((protected, normal))
+    db_session.add_all(roles)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            models.TeacherRoleSlot(
+                organization_id=organization_id,
+                teacher_role_id=role.id,
+                timeslot_id=slots[slot_hour].id,
+                week=week,
+            )
+            for role in protected_roles
+            for week, slot_hour in ((1, 12), (2, 9))
+        ]
+    )
+    db_session.add_all(
+        [
+            models.Availability(
+                organization_id=organization_id,
+                teacher_id=teacher_id,
+                timeslot_id=slots[slot_hour].id,
+                week=week,
+                score=score,
+            )
+            for teacher_id in teacher_ids
+            for week, slot_hour, score in (
+                (1, 10, LESSONS_SCORE),
+                (2, 11, ROLES_SCORE),
+            )
+        ]
+    )
+    await db_session.flush()
+
+
+async def test_teachers_role_week_statement_count_does_not_grow_with_teachers(db_session):
+    """F6-R35/W12: os cargos de todos os professores gastam o mesmo com 2 e com 65."""
+    seed = await seed_v1_assignment(
+        db_session, clerk_user_id="roles_scale_admin", clerk_org_id="roles_scale_org"
+    )
+    organization_id = seed.organization.id
+    week_start = date(2026, 9, 21)
+    version = await add_version(db_session, seed, status="ACTIVE")
+    slots: dict[int, models.Timeslot] = {}
+    for hour in range(9, 13):
+        slot = models.Timeslot(
+            organization_id=organization_id,
+            day_of_week=0,
+            start_time=time(hour),
+            end_time=time(hour + 1),
+        )
+        db_session.add(slot)
+        slots[hour] = slot
+    await db_session.flush()
+    lesson_start, lesson_end = _lisbon_interval(week_start, 9)
+    await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="roles-lesson",
+        school_date=week_start,
+        start=lesson_start,
+        end=lesson_end,
+    )
+    first_teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    assert first_teacher is not None
+    first_teacher.availability_submitted = True
+    # Two weeks before the Monday of week_start: this teacher is in alternation week 2.
+    first_teacher.availability_alternation_start = date(2026, 9, 14)
+    role_type = models.SchoolRoleType(
+        organization_id=organization_id,
+        name="Coordenador",
+        code="COORD",
+        is_system=False,
+        sort_order=1,
+        is_archived=False,
+    )
+    db_session.add(role_type)
+    await db_session.flush()
+    second_teacher = (await _add_plain_teachers(db_session, organization_id, 1, "role-teacher"))[0]
+    teacher_ids = [first_teacher.id, second_teacher.id]
+    await _seed_role_week_rows(db_session, organization_id, teacher_ids, role_type.id, slots)
+    db_session.add(
+        models.SchoolMeeting(
+            organization_id=organization_id,
+            title="Conselho",
+            date=week_start,
+            start_time=time(12),
+            end_time=time(13),
+            participant_mode="ALL",
+            role_type_id=role_type.id,
+        )
+    )
+    await db_session.flush()
+    listed = models.SchoolMeeting(
+        organization_id=organization_id,
+        title="Reunião restrita",
+        date=week_start,
+        start_time=time(13),
+        end_time=time(14),
+        participant_mode="LISTED",
+    )
+    db_session.add(listed)
+    except_meeting = models.SchoolMeeting(
+        organization_id=organization_id,
+        title="Tudo menos o segundo",
+        date=week_start,
+        start_time=time(14),
+        end_time=time(15),
+        participant_mode="ALL_EXCEPT",
+    )
+    db_session.add(except_meeting)
+    await db_session.flush()
+    db_session.add_all(
+        (
+            models.SchoolMeetingTeacher(
+                organization_id=organization_id,
+                meeting_id=listed.id,
+                teacher_id=second_teacher.id,
+            ),
+            models.SchoolMeetingTeacher(
+                organization_id=organization_id,
+                meeting_id=except_meeting.id,
+                teacher_id=second_teacher.id,
+            ),
+        )
+    )
+    await db_session.commit()
+
+    async def count_week() -> tuple[int, dict]:
+        with _statement_counter(db_session) as statements:
+            result = await role_service.teachers_role_week(db_session, organization_id, week_start)
+        return len(statements), result
+
+    two_teacher_count, two_teacher_result = await count_week()
+    assert set(two_teacher_result) == set(teacher_ids)
+
+    # Same batch call, different alternation weeks: each teacher reads only its own week.
+    assert two_teacher_result[first_teacher.id].week == 2
+    assert two_teacher_result[second_teacher.id].week == 1
+    first_entries = {entry.kind: entry for entry in two_teacher_result[first_teacher.id].entries}
+    second_entries = {entry.kind: entry for entry in two_teacher_result[second_teacher.id].entries}
+    assert first_entries["protected_role"].timeslot_id == slots[9].id
+    assert first_entries["role"].timeslot_id == slots[11].id
+    assert second_entries["protected_role"].timeslot_id == slots[12].id
+    assert second_entries["role"].timeslot_id == slots[10].id
+    assert {
+        entry.title
+        for entry in two_teacher_result[first_teacher.id].entries
+        if entry.kind == "meeting"
+    } == {"Conselho", "Tudo menos o segundo"}
+    assert {
+        entry.title
+        for entry in two_teacher_result[second_teacher.id].entries
+        if entry.kind == "meeting"
+    } == {"Conselho", "Reunião restrita"}
+
+    assert (
+        await role_service.teachers_role_week(
+            db_session, organization_id, week_start, teacher_ids=[]
+        )
+        == {}
+    )
+    with _statement_counter(db_session) as statements:
+        subset = await role_service.teachers_role_week(
+            db_session, organization_id, week_start, teacher_ids=[second_teacher.id]
+        )
+    assert set(subset) == {second_teacher.id}
+    assert subset[second_teacher.id] == two_teacher_result[second_teacher.id]
+    assert len(statements) == two_teacher_count
+
+    extra_teachers = await _add_plain_teachers(db_session, organization_id, 63, "role-extra")
+    extra_ids = [teacher.id for teacher in extra_teachers]
+    await _seed_role_week_rows(db_session, organization_id, extra_ids, role_type.id, slots)
+    await db_session.commit()
+
+    sixty_five_teacher_count, sixty_five_teacher_result = await count_week()
+    assert len(sixty_five_teacher_result) == 65
+    assert sixty_five_teacher_count == two_teacher_count, (
+        f"2 professores: {two_teacher_count} consultas; "
+        f"65 professores: {sixty_five_teacher_count} consultas"
+    )
+
+    for teacher_id in teacher_ids:
+        assert sixty_five_teacher_result[teacher_id] == two_teacher_result[teacher_id]
+    kinds = {
+        entry.kind for result in sixty_five_teacher_result.values() for entry in result.entries
+    }
+    assert kinds == {"protected_role", "meeting", "role"}
+    for teacher_id in [teacher_ids[0], teacher_ids[-1], extra_ids[0], extra_ids[-1]]:
+        single = await role_service.teacher_role_week(
+            db_session, organization_id, teacher_id, week_start
+        )
+        assert single == sixty_five_teacher_result[teacher_id]
+    with pytest.raises(AppError) as missing:
+        await role_service.teacher_role_week(db_session, organization_id, 999_999, week_start)
+    assert missing.value.code == "resource_not_found"
+    assert missing.value.detail == (
+        f"Teacher 999999 was not found in organization {organization_id}."
+    )
