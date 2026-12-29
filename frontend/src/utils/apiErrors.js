@@ -10,6 +10,7 @@ const PRESENTATIONS = {
   resource_not_found: { title: 'Não encontrámos o que procura', message: 'O item pedido já não existe ou não está disponível.' },
   conflict: { title: 'Os dados foram alterados', message: 'Atualize a página e tente novamente.', retryable: true },
   external_code_in_use: { title: 'Código já usado', message: 'Este código do eSchooling já está a ser usado por outra turma ou sala.' },
+  process_number_in_use: { title: 'Número já usado', message: 'Este número de processo já está a ser usado por outro professor.' },
   resource_in_use: { title: 'Em utilização', message: 'Este item está a ser utilizado no horário atual. Remova ou republique o horário primeiro.' },
   grid_regeneration_blocked: { title: 'Grelha em utilização', message: 'Não é possível regenerar a grelha enquanto existirem horários, rascunhos ou registos operacionais. Se pretende apagar esses dados, use “Período letivo > Recomeçar ano letivo” e confirme a operação antes de tentar novamente.' },
   course_has_classes: { title: 'Turmas atuais', message: 'Remova primeiro as turmas atuais deste curso.' },

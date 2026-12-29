@@ -512,6 +512,51 @@ describe('Exportar com eSchooling', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Não foi possível marcar como passado.')
   })
+
+  it('esconde o painel antigo quando a leitura falha e desativa o botão se as datas não coincidirem', async () => {
+    verifyState = verifyData({ can_mark_passed: true, date_from: '2026-09-14', date_to: '2026-09-18', rows: [lessonRow()] })
+    renderExports()
+
+    const button = await screen.findByRole('button', { name: 'Marcar como passado' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveClass('btn-outline-primary')
+
+    verifyState = verifyData({ can_mark_passed: true, rows: [lessonRow()] })
+    apiClient.get.mockImplementation((url) => {
+      if (url === '/exports/context') return Promise.resolve(contextData())
+      if (url === '/exports/eschooling/verify') return Promise.reject(new Error('fail'))
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+    fireEvent.change(screen.getByLabelText('Data final'), { target: { value: '26/09/2026' } })
+    expect(await screen.findByRole('alert')).toHaveTextContent('Não foi possível carregar os dados do eSchooling.')
+    expect(screen.queryByRole('heading', { name: 'eSchooling' })).not.toBeInTheDocument()
+  })
+
+  it('mostra erro claro para número de processo repetido e protege ids nulos de turma e professor', async () => {
+    const user = userEvent.setup()
+    verifyState = verifyData({
+      can_mark_passed: false,
+      missing_code_lessons: 3,
+      missing_codes: [
+        { entity_type: 'class', entity_id: 2, name: '10B', affected_lessons: 1, current_code: null, course_id: null, member_id: null },
+        { entity_type: 'teacher', entity_id: 9, name: 'Prof. Sem Conta', affected_lessons: 1, current_code: null, course_id: null, member_id: null },
+        { entity_type: 'teacher', entity_id: 10, name: 'Prof. A', affected_lessons: 1, current_code: null, course_id: null, member_id: 55 },
+      ],
+    })
+    apiClient.patch.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: { detail: { code: 'process_number_in_use', message: 'Another teacher already has this process number.' } },
+      },
+    })
+    renderExports()
+
+    expect(await screen.findAllByText('Sem registo associado para guardar código aqui.')).toHaveLength(2)
+    await user.type(screen.getByLabelText('Código de Professor Prof. A'), 'P99')
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Este número de processo já está a ser usado por outro professor.')
+  })
 })
 
 describe('Configuração eSchooling', () => {

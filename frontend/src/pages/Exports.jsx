@@ -237,7 +237,7 @@ const Exports = () => {
         </section>
       )}
 
-      {eschooling?.enabled === true && (
+      {eschooling?.enabled === true && !isEschoolingError && !localEschoolingDisabled && (
         <EschoolingPanel
           data={eschooling}
           dateFrom={dateFrom}

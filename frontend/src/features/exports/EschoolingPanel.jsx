@@ -122,7 +122,8 @@ export default function EschoolingPanel({ data, dateFrom, dateTo, validationErro
     }
   }
 
-  const markDisabled = !data.can_mark_passed || markPassed.isPending || Boolean(validationError)
+  const dateMismatch = Boolean(data.date_from !== dateFrom || data.date_to !== dateTo)
+  const markDisabled = !data.can_mark_passed || markPassed.isPending || Boolean(validationError) || dateMismatch
 
   const handleMarkPassed = async () => {
     if (markDisabled) return
@@ -154,6 +155,7 @@ export default function EschoolingPanel({ data, dateFrom, dateTo, validationErro
       <div className="exports-actions exports-eschooling-actions">
         <CButton
           color="primary"
+          variant="outline"
           disabled={markDisabled}
           onClick={() => void handleMarkPassed()}
         >
