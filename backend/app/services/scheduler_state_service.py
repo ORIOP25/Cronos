@@ -117,8 +117,14 @@ class SchedulerStateService:
         self,
         organization_id: int,
         school_year_id: int,
+        *,
+        for_update: bool = False,
     ) -> models.SchedulerSchoolYearState:
-        existing = await self.get_state(organization_id, school_year_id)
+        existing = await self.get_state(
+            organization_id,
+            school_year_id,
+            for_update=for_update,
+        )
         if existing is not None:
             return existing
 
@@ -205,8 +211,11 @@ class SchedulerStateService:
         )
         if school_year is None:
             return None
-        state = await self.get_or_create_state(organization_id, school_year.id)
-        state = await self._require_locked_state(organization_id, school_year.id)
+        state = await self.get_or_create_state(
+            organization_id,
+            school_year.id,
+            for_update=True,
+        )
 
         try:
             canonical_before = canonical_json_value(before)

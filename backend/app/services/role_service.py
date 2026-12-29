@@ -948,9 +948,8 @@ async def teacher_role_week(
             continue
         occupied_intervals.append((int(info.get("day_of_week", -1)), lesson_start, lesson_end))
 
-    availability = {
-        timeslot_id: score
-        for timeslot_id, score in (
+    availability = dict(
+        (
             await db.execute(
                 select(models.Availability.timeslot_id, models.Availability.score).where(
                     models.Availability.organization_id == organization_id,
@@ -959,7 +958,7 @@ async def teacher_role_week(
                 )
             )
         ).all()
-    }
+    )
 
     def is_occupied(timeslot: models.Timeslot) -> bool:
         return _is_occupied(

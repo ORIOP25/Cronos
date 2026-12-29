@@ -1,7 +1,7 @@
 from datetime import date
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app import models
 from app.services.scheduler_state_service import (
@@ -100,6 +100,40 @@ async def test_relevant_change_increments_once_and_records_event(db_session):
     assert stored is not None
     assert stored.before_metadata_json == {"capacity": 20, "room_type_id": 1}
     assert stored.after_metadata_json == {"room_type_id": 2, "capacity": 20}
+
+
+async def test_record_change_reads_the_existing_state_once(db_session):
+    organization, membership = await _create_org_and_user(db_session)
+    service = SchedulerStateService(db_session)
+    await service.get_or_create_active_state(
+        organization.id,
+        start_date=date(2025, 9, 1),
+        hard_end_date=date(2026, 7, 15),
+    )
+    statements: list[str] = []
+
+    def record(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        await service.record_change(
+            organization.id,
+            entity_type="ROOM",
+            entity_id=7,
+            operation=models.SchedulerStateChangeOperation.UPDATE,
+            before={"capacity": 20},
+            after={"capacity": 30},
+            changed_by_membership_id=membership.id,
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    state_reads = [
+        statement for statement in statements if "FROM scheduler_school_year_state" in statement
+    ]
+    assert len(state_reads) == 1
 
 
 async def test_noop_and_repair_policy_changes_do_not_increment(db_session):

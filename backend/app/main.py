@@ -339,6 +339,15 @@ async def security_headers(request, call_next):
     return response
 
 
+class _MeasureState:
+    __slots__ = ("start", "buffered", "released")
+
+    def __init__(self):
+        self.start = None
+        self.buffered = None
+        self.released = False
+
+
 class _MeasureBeforeGZip:
     """Let GZipMiddleware apply minimum_size to streamed responses."""
 
@@ -350,60 +359,71 @@ class _MeasureBeforeGZip:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-
-        start = None
-        buffered = None
-        released = False
+        state = _MeasureState()
 
         async def send_measured(message):
-            nonlocal start, buffered, released
-            if released:
-                await send(message)
-                return
-            if message["type"] == "http.response.start":
-                start = message
-                return
-            if message["type"] != "http.response.body":
-                buffered = None
-                if start is not None:
-                    await send(start)
-                released = True
-                await send(message)
-                return
-            body = message.get("body", b"")
-            more_body = message.get("more_body", False)
-            if buffered is None:
-                if more_body and len(body) < self.minimum_size:
-                    buffered = bytearray(body)
-                    return
-                if start is None:
-                    await send(message)
-                    return
-                released = True
-                await send(start)
-                await send(message)
-                return
-            buffered.extend(body)
-            # ponytail: no streaming endpoint exists; buffer only up to minimum_size.
-            if more_body and len(buffered) < self.minimum_size:
-                return
-            if start is None:
-                buffered = None
-                await send(message)
-                return
-            out = {
-                "type": "http.response.body",
-                "body": bytes(buffered),
-                "more_body": more_body,
-            }
-            buffered = None
-            released = True
-            await send(start)
-            # The final small body is sent as one non-streaming message so
-            # GZipMiddleware can measure it and leave it uncompressed.
-            await send(out)
+            await self._send_measured(state, send, message)
 
         await self.app(scope, receive, send_measured)
+
+    async def _send_measured(self, state, send, message):
+        if state.released:
+            await send(message)
+            return
+        if message["type"] == "http.response.start":
+            state.start = message
+            return
+        if message["type"] != "http.response.body":
+            await self._release_before_other_message(state, send, message)
+            return
+        await self._handle_body(state, send, message)
+
+    async def _release_before_other_message(self, state, send, message):
+        state.buffered = None
+        if state.start is not None:
+            await send(state.start)
+        state.released = True
+        await send(message)
+
+    async def _handle_body(self, state, send, message):
+        body = message.get("body", b"")
+        more_body = message.get("more_body", False)
+        if state.buffered is None:
+            await self._handle_first_body(state, send, message, body, more_body)
+            return
+        await self._handle_buffered_body(state, send, message, body, more_body)
+
+    async def _handle_first_body(self, state, send, message, body, more_body):
+        if more_body and len(body) < self.minimum_size:
+            state.buffered = bytearray(body)
+            return
+        if state.start is None:
+            await send(message)
+            return
+        state.released = True
+        await send(state.start)
+        await send(message)
+
+    async def _handle_buffered_body(self, state, send, message, body, more_body):
+        state.buffered.extend(body)
+        # ponytail: no streaming endpoint exists; buffer only up to minimum_size.
+        if more_body and len(state.buffered) < self.minimum_size:
+            return
+        if state.start is None:
+            state.buffered = None
+            await send(message)
+            return
+        out = {
+            "type": "http.response.body",
+            "body": bytes(state.buffered),
+            "more_body": more_body,
+        }
+        state.buffered = None
+        state.released = True
+        await send(state.start)
+        # The final small body is sent as one non-streaming message so
+        # GZipMiddleware can measure it and leave it uncompressed.
+        await send(out)
 
 
 class _ResponseGZipMiddleware(GZipMiddleware):
