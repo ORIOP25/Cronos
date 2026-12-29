@@ -78,6 +78,14 @@ test('admin registar falta for a whole week, accepts the suggestions and decides
     const today = new Date().toISOString().slice(0, 10)
     await completeFoundation(page, { schoolStartDate: today, schoolHardEndDate: addDays(today, 60) })
     const { id: classId } = await seedMinimalSchedulerInputs(page, founder.email)
+    // Start the school year on a future whole week so the generated schedule
+    // never lands in the current partial week, whatever the time of day.
+    const scheduleStart = addDays(weekStartOf(today), 7)
+    await apiRequest(page, 'POST', '/school/settings/', {
+      school_start_date: scheduleStart,
+      school_hard_end_date: addDays(scheduleStart, 60),
+      preferred_end_date: addDays(scheduleStart, 60),
+    })
     const subject = await createAbsenceSubject(page)
 
     const classLinks = await apiRequest(page, 'GET', `/classes/${classId}/subjects`)
