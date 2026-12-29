@@ -16,6 +16,7 @@ import {
   isAfterDate,
   formatDurationHours,
   formatDurationMinutes,
+  formatHours,
 } from '../utils/formatUtils'
 
 describe('formatUtils', () => {
@@ -152,6 +153,16 @@ describe('formatUtils', () => {
       expect(formatDurationMinutes(100)).toBe('1 h 40 min')
       expect(formatDurationMinutes(null)).toBe('0 min')
       expect(formatDurationMinutes('bad')).toBe('0 min')
+    })
+  })
+
+  describe('formatHours', () => {
+    it('formats decimal hours without floating point noise', () => {
+      expect(formatHours(25)).toBe(25)
+      expect(formatHours(12.5)).toBe(12.5)
+      expect(formatHours(0.1 + 0.2)).toBe(0.3)
+      expect(formatHours(null)).toBe(0)
+      expect(formatHours('bad')).toBe(0)
     })
   })
 

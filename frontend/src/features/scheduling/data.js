@@ -6,7 +6,7 @@ import { getApiErrorCode } from '../../utils/apiErrors'
 import { useOrganization, useAuth } from '@clerk/react'
 
 const JOB_POLL_INTERVAL_MS = 5000
-const TERMINAL_JOB_STATUSES = ['SUCCEEDED', 'FAILED', 'CANCELLED', 'STALE', 'INFEASIBLE', 'INCONCLUSIVE']
+export const TERMINAL_JOB_STATUSES = ['SUCCEEDED', 'FAILED', 'CANCELLED', 'STALE', 'INFEASIBLE', 'INCONCLUSIVE']
 
 // A client error (auth, permission, not found, invalid input) will not recover
 // by waiting, so the poll stops. Everything else (offline, 408, 429, 5xx) is

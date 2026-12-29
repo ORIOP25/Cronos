@@ -1,5 +1,7 @@
+import { toIsoDate } from '../../utils/formatUtils'
+
 // Local calendar day as YYYY-MM-DD, comparable with the API's school dates.
-export const isoToday = () => new Date().toLocaleDateString('sv-SE')
+export const isoToday = () => toIsoDate(new Date())
 
 const percentage = (part, whole) => (whole > 0 ? Math.round((part / whole) * 100) : null)
 
