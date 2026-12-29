@@ -1,6 +1,6 @@
 # Dependency inventory
 
-Last reviewed: 2026-12-28
+Last reviewed: 2026-12-29
 
 The committed lockfiles are the complete transitive dependency inventories. The input manifests below are the maintained direct-dependency inventories.
 
@@ -12,7 +12,7 @@ The committed lockfiles are the complete transitive dependency inventories. The 
 | Python | 3.14.7 in containers; `>=3.12` remains the package support floor | `backend/Dockerfile`, `backend/pyproject.toml` |
 | PostgreSQL | 18-alpine, digest-pinned | Compose files and CI |
 | Redis | 8.2-alpine, digest-pinned | Compose files and CI |
-| Nginx | `nginx-unprivileged` 1.29-alpine, digest-pinned | `frontend/Dockerfile` |
+| Nginx | `nginx-unprivileged` 1.31-alpine, digest-pinned | `frontend/Dockerfile` |
 
 ## Frontend direct dependencies (`frontend/package.json`)
 
@@ -68,7 +68,7 @@ Every package the code imports is declared here, including `sqlalchemy`, `pydant
 
 ### Development and security tooling (`backend/requirements-dev.in`)
 
-It includes `requirements.in`, then adds `pip==26.2.1`, `pip-audit==2.10.1`, `pip-tools==7.6.2`, `pytest==9.1.1`, `pytest-asyncio==1.4.0`, `pytest-cov==7.1.0`, `pytest-socket==0.8.1`, `pytest-xdist==3.8.0`, and `ruff==0.17.0`.
+It includes `requirements.in`, then adds `pip==26.3.1`, `pip-audit==2.10.1`, `pip-tools==7.6.2`, `pytest==9.2.0`, `pytest-asyncio==1.5.0`, `pytest-cov==7.1.0`, `pytest-socket==0.8.1`, `pytest-xdist==3.9.0`, and `ruff==0.17.8`.
 
 ## Update and security controls
 
