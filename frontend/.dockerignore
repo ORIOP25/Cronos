@@ -12,4 +12,7 @@ test-results/
 .env
 .env.*
 *.log
+e2e/
+src/test/
+scripts/*.test.mjs
 npm-debug.log*

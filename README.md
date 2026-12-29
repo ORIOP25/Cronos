@@ -75,8 +75,8 @@ The development frontend is available at `http://localhost:5173`.
 The local frontend uses Nginx on `http://localhost:5173`.
 The Vite development override also uses `http://localhost:5173`.
 
-The root Compose file requires database, Clerk, Turnstile, and Resend variables.
-Use test provider credentials for local work.
+The root Compose file requires the database passwords (`POSTGRES_PASSWORD`, `CRONOS_APP_PASSWORD`, `CRONOS_MIGRATOR_PASSWORD`) and `VITE_CLERK_PUBLISHABLE_KEY`.
+Resend and Turnstile variables are optional for local development; use test provider credentials for local work.
 
 ## Documentation Reading Paths
 

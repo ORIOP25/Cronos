@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import models, schemas
 from app.core.auth import Actor
 from app.core.exceptions import AppError
+from app.core.text import fold_text
 from app.scheduler.infrastructure.occurrences import annul_retired_module_debt
 from app.services import (
     building_service,
@@ -27,7 +28,7 @@ from app.services import (
     member_service,
 )
 from app.services import school_plan_diff_policy as diff
-from app.services.bulk_import_policy import BulkImportIssue, fold_text
+from app.services.bulk_import_policy import BulkImportIssue
 from app.services.room_type_service import resolve_active_room_type
 from app.services.school_plan_policy import PlanTeacher, SchoolPlan, _key
 

@@ -13,7 +13,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
-from app.services.bulk_import_policy import BulkImportIssue, fold_text
+from app.core.text import fold_text
+from app.services.bulk_import_policy import BulkImportIssue
 from app.services.workbook_reader import CellError, sheet_key
 
 DSD = "DSD"

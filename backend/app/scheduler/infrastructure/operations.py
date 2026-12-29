@@ -55,7 +55,6 @@ from app.services import grid_version_service
 LESSON_LOG_ORIGIN = "lesson-log:{lesson_id}"
 LESSON_OCCURRENCE_ORIGIN = "lesson-occurrence:{lesson_id}"
 SUBSTITUTION_ORIGIN = "substitution:{occurrence_id}:{teacher_id}"
-SUBSTITUTION_LIKE = "substitution:{occurrence_id}:%"
 # Note stored on the occurrence of a class that missed a joint lesson (J12).
 JOINT_ABSENT_NOTE = "Turma ausente"
 # Block reason of every slot in a pending proposal preview (read-only).
@@ -2487,58 +2486,140 @@ async def _record_manual_reduction(
         )
 
 
+async def _active_progress_year_id(db: AsyncSession, organization_id: int) -> int | None:
+    return await db.scalar(
+        select(models.SchedulerSchoolYear.id).where(
+            models.SchedulerSchoolYear.organization_id == organization_id,
+            models.SchedulerSchoolYear.is_active.is_(True),
+        )
+    )
+
+
+async def _assignments_by_class(
+    db: AsyncSession,
+    organization_id: int,
+    class_ids: Sequence[int],
+    active_year_id: int | None,
+) -> dict[int, list[int]]:
+    filters = [
+        CurricularAssignment.organization_id == organization_id,
+        CurricularAssignment.class_id.in_(class_ids),
+    ]
+    if active_year_id is not None:
+        filters.append(CurricularAssignment.school_year_id == active_year_id)
+    assignments = (await db.scalars(select(CurricularAssignment).where(*filters))).all()
+    assignments_by_class: dict[int, list[int]] = defaultdict(list)
+    for assignment in assignments:
+        assignments_by_class[assignment.class_id].append(assignment.id)
+    return assignments_by_class
+
+
+def _debt_target(
+    modules: Sequence[ModuleRequirement],
+    completed: Mapping[int, int],
+) -> ModuleRequirement | None:
+    return next(
+        (
+            module
+            for module in modules
+            if completed.get(module.module_id, 0) < module.required_minutes
+        ),
+        modules[-1] if modules else None,
+    )
+
+
+def _class_debt_by_module(
+    class_assignment_set: set[int],
+    open_debt: Mapping[int, int],
+    claim_assignments: Mapping[int, int],
+    requirements: Mapping[int, Sequence[ModuleRequirement]],
+    executed: Mapping[int, Mapping[int, int]],
+) -> dict[int, int]:
+    debt_by_module: dict[int, int] = defaultdict(int)
+    for claim_id, minutes in open_debt.items():
+        assignment_id = claim_assignments.get(claim_id)
+        if assignment_id not in class_assignment_set:
+            continue
+        target = _debt_target(requirements.get(assignment_id, ()), executed.get(assignment_id, {}))
+        if target is not None:
+            debt_by_module[target.module_id] += minutes
+    return debt_by_module
+
+
+def _class_given_by_module(
+    class_assignment_ids: Sequence[int],
+    requirements: Mapping[int, Sequence[ModuleRequirement]],
+    executed: Mapping[int, Mapping[int, int]],
+) -> dict[int, int]:
+    # A module can sit in several assignments (the teacher who gave part of it and
+    # the one who owns the rest), so what each gave is summed.
+    given_by_module: dict[int, int] = defaultdict(int)
+    for assignment_id in class_assignment_ids:
+        completed = executed.get(assignment_id, {})
+        for module in requirements.get(assignment_id, ()):
+            given_by_module[module.module_id] += int(completed.get(module.module_id, 0))
+    return given_by_module
+
+
+def _class_progress(
+    class_assignment_ids: Sequence[int],
+    open_debt: Mapping[int, int],
+    claim_assignments: Mapping[int, int],
+    requirements: Mapping[int, Sequence[ModuleRequirement]],
+    executed: Mapping[int, Mapping[int, int]],
+) -> dict[int, tuple[int, int]]:
+    debt_by_module = _class_debt_by_module(
+        set(class_assignment_ids), open_debt, claim_assignments, requirements, executed
+    )
+    given_by_module = _class_given_by_module(class_assignment_ids, requirements, executed)
+    return {
+        module_id: (given, int(debt_by_module.get(module_id, 0)))
+        for module_id, given in given_by_module.items()
+    }
+
+
+async def class_progress_maps(
+    db: AsyncSession,
+    organization_id: int,
+    class_ids: Sequence[int],
+) -> dict[int, dict[int, tuple[int, int]] | None]:
+    """Completed and open-debt minutes per module for each class, or ``None``.
+
+    Loads the active year, assignments, planning requirements and open debt once
+    for every class, so the statement count does not grow with the class count.
+    """
+    identifiers = sorted(set(class_ids))
+    if not identifiers:
+        return {}
+    active_year_id = await _active_progress_year_id(db, organization_id)
+    assignments_by_class = await _assignments_by_class(
+        db, organization_id, identifiers, active_year_id
+    )
+    assignment_ids = [
+        assignment_id
+        for class_assignment_ids in assignments_by_class.values()
+        for assignment_id in class_assignment_ids
+    ]
+    # Dashboard readers use the planning view: a retired module is closed and
+    # receives no new debt or progress credit.
+    requirements, executed = await load_planning_requirements(db, organization_id, assignment_ids)
+    open_debt, claim_assignments = await load_open_debt(db, organization_id, assignment_ids)
+    progress: dict[int, dict[int, tuple[int, int]] | None] = {}
+    for class_id in identifiers:
+        class_assignment_ids = assignments_by_class.get(class_id)
+        if not class_assignment_ids:
+            progress[class_id] = None
+            continue
+        progress[class_id] = _class_progress(
+            class_assignment_ids, open_debt, claim_assignments, requirements, executed
+        )
+    return progress
+
+
 async def class_progress_map(
     db: AsyncSession,
     organization_id: int,
     class_id: int,
 ) -> dict[int, tuple[int, int]] | None:
     """Completed and open-debt minutes per module for one class, or ``None``."""
-    active_year_id = await db.scalar(
-        select(models.SchedulerSchoolYear.id).where(
-            models.SchedulerSchoolYear.organization_id == organization_id,
-            models.SchedulerSchoolYear.is_active.is_(True),
-        )
-    )
-    filters = [
-        CurricularAssignment.organization_id == organization_id,
-        CurricularAssignment.class_id == class_id,
-    ]
-    if active_year_id is not None:
-        filters.append(CurricularAssignment.school_year_id == active_year_id)
-    assignments = (await db.scalars(select(CurricularAssignment).where(*filters))).all()
-    if not assignments:
-        return None
-    assignment_ids = [row.id for row in assignments]
-    # Dashboard readers use the planning view: a retired module is closed and
-    # receives no new debt or progress credit.
-    requirements, executed = await load_planning_requirements(db, organization_id, assignment_ids)
-    open_debt, claim_assignments = await load_open_debt(db, organization_id, assignment_ids)
-    assignment_for_claim = claim_assignments
-    debt_by_module: dict[int, int] = defaultdict(int)
-    for claim_id, minutes in open_debt.items():
-        assignment_id = assignment_for_claim.get(claim_id)
-        if assignment_id is None:
-            continue
-        modules = requirements.get(assignment_id, [])
-        completed = executed.get(assignment_id, {})
-        target = next(
-            (
-                module
-                for module in modules
-                if completed.get(module.module_id, 0) < module.required_minutes
-            ),
-            modules[-1] if modules else None,
-        )
-        if target is not None:
-            debt_by_module[target.module_id] += minutes
-    # A module can sit in several assignments (the teacher who gave part of it and the
-    # one who owns the rest), so what each gave is summed.
-    given_by_module: dict[int, int] = defaultdict(int)
-    for assignment_id, modules in requirements.items():
-        completed = executed.get(assignment_id, {})
-        for module in modules:
-            given_by_module[module.module_id] += int(completed.get(module.module_id, 0))
-    return {
-        module_id: (given, int(debt_by_module.get(module_id, 0)))
-        for module_id, given in given_by_module.items()
-    }
+    return (await class_progress_maps(db, organization_id, [class_id])).get(class_id)

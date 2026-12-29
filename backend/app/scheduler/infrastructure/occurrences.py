@@ -707,6 +707,23 @@ async def _items(
     return items
 
 
+async def _class_names(
+    db: AsyncSession, organization_id: int, class_ids: set[int]
+) -> dict[int, str]:
+    if not class_ids:
+        return {}
+    return dict(
+        (
+            await db.execute(
+                select(models.Class.id, models.Class.name).where(
+                    models.Class.organization_id == organization_id,
+                    models.Class.id.in_(class_ids),
+                )
+            )
+        ).all()
+    )
+
+
 async def _subject_names(
     db: AsyncSession, organization_id: int, subject_ids: set[int]
 ) -> dict[int, str]:
@@ -856,10 +873,15 @@ async def get_debts(db: AsyncSession, organization_id: int, *, class_id: int | N
     ).all()
     open_by_claim = await _open_minutes_by_claim(db, claims)
     assignments = {
-        row.id: row
+        row.id: (row.class_id, row.subject_id, row.teacher_id)
         for row in (
-            await db.scalars(
-                select(CurricularAssignment).where(
+            await db.execute(
+                select(
+                    CurricularAssignment.id,
+                    CurricularAssignment.class_id,
+                    CurricularAssignment.subject_id,
+                    CurricularAssignment.teacher_id,
+                ).where(
                     CurricularAssignment.organization_id == organization_id,
                     CurricularAssignment.school_year_id == year.id,
                 )
@@ -872,15 +894,16 @@ async def get_debts(db: AsyncSession, organization_id: int, *, class_id: int | N
         assignment = assignments.get(claim.assignment_id)
         if minutes <= 0 or assignment is None:
             continue
-        if class_id is not None and assignment.class_id != class_id:
+        assignment_class_id, subject_id, teacher_id = assignment
+        if class_id is not None and assignment_class_id != class_id:
             continue
-        key = (assignment.class_id, assignment.subject_id, assignment.teacher_id)
+        key = (assignment_class_id, subject_id, teacher_id)
         entry = grouped.setdefault(
             key,
             {
-                "class_id": assignment.class_id,
-                "subject_id": assignment.subject_id,
-                "teacher_id": assignment.teacher_id,
+                "class_id": assignment_class_id,
+                "subject_id": subject_id,
+                "teacher_id": teacher_id,
                 "gap_occurrences": 0,
                 "minutes": 0,
                 "overdue_minutes": 0,
@@ -892,30 +915,17 @@ async def get_debts(db: AsyncSession, organization_id: int, *, class_id: int | N
         if claim.origin_date <= today:
             entry["overdue_gaps"] += 1
             entry["overdue_minutes"] += minutes
-    classes = {
-        row.id: row.name
-        for row in (
-            await db.scalars(
-                select(models.Class).where(models.Class.organization_id == organization_id)
-            )
-        ).all()
-    }
-    subjects = {
-        row.id: row.name
-        for row in (
-            await db.scalars(
-                select(models.Subject).where(models.Subject.organization_id == organization_id)
-            )
-        ).all()
-    }
-    teachers = {
-        row.id: row.name
-        for row in (
-            await db.scalars(
-                select(models.Teacher).where(models.Teacher.organization_id == organization_id)
-            )
-        ).all()
-    }
+    classes = await _class_names(
+        db, organization_id, {entry["class_id"] for entry in grouped.values()}
+    )
+    subjects = await _subject_names(
+        db, organization_id, {entry["subject_id"] for entry in grouped.values()}
+    )
+    teachers = await _teacher_names(
+        db,
+        organization_id,
+        {entry["teacher_id"] for entry in grouped.values() if entry["teacher_id"] is not None},
+    )
     items = [
         {
             "class_id": entry["class_id"],

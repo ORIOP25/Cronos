@@ -1,6 +1,6 @@
 # Dependency inventory
 
-Last reviewed: 2026-11-02
+Last reviewed: 2026-12-28
 
 The committed lockfiles are the complete transitive dependency inventories. The input manifests below are the maintained direct-dependency inventories.
 
@@ -27,11 +27,11 @@ The committed lockfiles are the complete transitive dependency inventories. The 
 | `@coreui/icons-react` | `^2.3.0` |
 | `@coreui/react` | `^5.13.1` |
 | `@tanstack/react-query` | `^5.104.1` |
-| `axios` | `^1.20.0` |
+| `axios` | `^1.22.0` |
 | `react` | `^19.3.0` |
 | `react-dom` | `^19.3.0` |
 | `react-hot-toast` | `^2.6.1` |
-| `react-router-dom` | `^7.18.4` |
+| `react-router-dom` | `^7.18.7` |
 
 ### Development and quality tooling
 
@@ -55,14 +55,14 @@ The committed lockfiles are the complete transitive dependency inventories. The 
 | `jsdom` | `^30.1.2` |
 | `knip` | `^6.41.0` |
 | `msw` | `3.0.3` |
-| `vite` | `^8.3.4` |
+| `vite` | `^8.4.5` |
 | `vitest` | `^5.0.0` |
 
 ## Backend direct dependencies
 
 ### Runtime (`backend/requirements.in`)
 
-`alembic==1.20.0`, `asyncpg==0.32.0`, `celery==5.6.3`, `clerk-backend-api==7.0.0`, `email-validator==2.3.0`, `fastapi==0.143.0`, `holidays==0.106`, `httpx==0.28.1`, `limits==5.8.0`, `ortools==9.15.6755`, `psycopg2-binary==2.9.13`, `pydantic==2.13.5`, `pydantic-settings==2.15.0`, `redis==8.1.0`, `slowapi==0.1.10`, `sqlalchemy==2.0.52`, `starlette==1.6.0`, `structlog==26.1.0`, `svix==2.8.0`, `uvicorn==0.54.0`.
+`alembic==1.20.0`, `asyncpg==0.32.0`, `celery==5.6.3`, `clerk-backend-api==7.0.0`, `defusedxml==0.7.1`, `email-validator==2.3.0`, `fastapi==0.143.0`, `holidays==0.106`, `httpx==0.28.1`, `limits==5.8.0`, `openpyxl==3.1.5`, `ortools==9.15.6755`, `psycopg2-binary==2.9.13`, `pydantic==2.13.5`, `pydantic-settings==2.15.0`, `redis==8.1.0`, `slowapi==0.1.10`, `sqlalchemy==2.0.52`, `starlette==1.6.0`, `structlog==26.1.0`, `svix==2.8.0`, `uvicorn==0.54.0`.
 
 Every package the code imports is declared here, including `sqlalchemy`, `pydantic`, `starlette` and `limits`, which also arrive through `alembic`, `fastapi` and `slowapi`.
 

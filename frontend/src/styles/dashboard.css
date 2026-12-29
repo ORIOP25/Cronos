@@ -1,8 +1,7 @@
 .attention-panel { padding: 20px; border: 1px solid var(--cronos-border); border-radius: var(--cronos-radius-panel); background: var(--cronos-surface); }
 .attention-panel__heading { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .attention-panel__heading h2 { margin: 0; color: var(--cronos-ink); font: 600 1.25rem var(--cronos-font-body); }
-.attention-panel__heading span, .attention-panel__empty { color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
-.attention-panel__empty { margin: 0; }
+.attention-panel__heading span { color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
 .attention-panel__items { display: grid; }
 .attention-item { display: grid; grid-template-columns: 36px 1fr auto; align-items: center; gap: 16px; min-height: 68px; padding: 12px 0; border: 0; border-top: 1px solid var(--cronos-border); background: transparent; color: var(--cronos-ink); text-align: left; cursor: pointer; }
 .attention-item:hover, .attention-item:focus-visible { border-color: var(--cronos-accent); }

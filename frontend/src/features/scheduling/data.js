@@ -1,13 +1,9 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useApiClient } from '../../ApiClientContext'
 import { invalidatePreparationQueries } from '../readiness/data'
-import { EPHEMERAL_GC_TIME, HEAVY_GC_TIME, invalidateOrgQueries, orgQueryKey } from '../queryKeys'
+import { DYNAMIC_OPTS, EPHEMERAL_GC_TIME, HEAVY_GC_TIME, invalidateOrgQueries, orgQueryKey } from '../queryKeys'
 import { getApiErrorCode } from '../../utils/apiErrors'
 import { useOrganization, useAuth } from '@clerk/react'
-
-const DYNAMIC_OPTS = {
-  staleTime: 1000 * 60 * 5, // 5 minutos de "frescura"
-}
 
 const JOB_POLL_INTERVAL_MS = 5000
 const TERMINAL_JOB_STATUSES = ['SUCCEEDED', 'FAILED', 'CANCELLED', 'STALE', 'INFEASIBLE', 'INCONCLUSIVE']

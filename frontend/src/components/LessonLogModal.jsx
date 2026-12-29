@@ -82,6 +82,7 @@ const LessonLogModal = ({
   const [absentClassIds, setAbsentClassIds] = useState(() => (
     jointClasses.filter((item) => item.status === 'OCCURRENCE').map((item) => item.id)
   ))
+  const absentClassIdSet = useMemo(() => new Set(absentClassIds), [absentClassIds])
 
   const handlePresentToggle = (classId) => {
     setAbsentClassIds((previous) => {
@@ -302,7 +303,7 @@ const LessonLogModal = ({
           <fieldset className="mb-3">
             <legend className="h6">Turmas presentes</legend>
             {jointClasses.map((item) => {
-              const present = !absentClassIds.includes(item.id)
+              const present = !absentClassIdSet.has(item.id)
               return (
                 <div key={item.id}>
                   <CFormCheck

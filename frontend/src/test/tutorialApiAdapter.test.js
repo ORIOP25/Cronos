@@ -86,6 +86,12 @@ describe('tutorial v3 local API adapter', () => {
     expect((await runtime.request('/meetings')).data).toEqual([])
   })
 
+  it('serves an empty calendar events collection without a network request', async () => {
+    const runtime = makeRuntime('schedule')
+    expect((await runtime.request('/school/calendar-events/')).data).toEqual([])
+    expect((await runtime.request('/school/calendar-events')).data).toEqual([])
+  })
+
   it('serves per-date weekly blocks through the range endpoint', async () => {
     const runtime = makeRuntime('schedule')
     const response = await runtime.request('/timeslots/range', {

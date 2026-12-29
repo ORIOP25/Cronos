@@ -8,14 +8,15 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
+from app.core.text import fold_text
 from app.scheduler.domain.timetable import BreakOverride, TimetableConfigError, build_daily_slots
 from app.services import (
     building_service,
     internship_flow_service,
     room_type_service,
     settings_service,
+    timeslot_service,
 )
-from app.services.bulk_import_policy import fold_text
 from app.services.scheduler_state_service import record_scheduler_change
 
 logger = structlog.get_logger(__name__)
@@ -341,9 +342,7 @@ class FoundationService:
         if org.foundation_status == models.OrganizationFoundationStatus.COMPLETED:
             # Idempotent response
             timeslot_count = len(
-                await settings_service.timeslot_service.get_timeslots_by_org(
-                    self.db, organization_id
-                )
+                await timeslot_service.get_timeslots_by_org(self.db, organization_id)
             )
             if org.foundation_completed_at is None:
                 raise RuntimeError(

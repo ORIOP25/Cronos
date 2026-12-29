@@ -8,6 +8,7 @@ const searchable = (text) => text.normalize('NFD').replace(/\p{Diacritic}/gu, ''
 export default function CheckList({ legend, items, selected, onChange, disabled, list }) {
   const id = useId()
   const [filter, setFilter] = useState('')
+  const selectedIds = new Set(selected)
   const shown = items.filter((item) => searchable(item.name).includes(searchable(filter.trim())))
   let content = listState(list)
   if (content) {
@@ -34,9 +35,9 @@ export default function CheckList({ legend, items, selected, onChange, disabled,
               key={item.id}
               id={`${id}-${item.id}`}
               label={item.name}
-              checked={selected.includes(item.id)}
+              checked={selectedIds.has(item.id)}
               disabled={disabled}
-              onChange={() => onChange(selected.includes(item.id)
+              onChange={() => onChange(selectedIds.has(item.id)
                 ? selected.filter((value) => value !== item.id)
                 : [...selected, item.id])}
             />

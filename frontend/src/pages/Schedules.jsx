@@ -189,7 +189,9 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   )
 
   // Restore persisted view state (admin only, URL params take priority)
-  const storedView = persistView && !openedWithUrlParams ? readStoredValue(viewStorageKey) : null
+  const [storedView] = useState(
+    () => (persistView && !openedWithUrlParams ? readStoredValue(viewStorageKey) : null),
+  )
 
   // Generation job state
   const [activeJobId, setActiveJobId]         = useState(() => {
@@ -418,7 +420,22 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const teacherId = viewMode === 'teacher' && selectedTeacherId ? Number.parseInt(selectedTeacherId, 10) : null
   const roomId    = isAdmin && viewMode === 'room' && selectedRoomId ? Number.parseInt(selectedRoomId, 10) : null
   const weekEnd = addDays(weekStart, 6)
-  const roomBuildingId = rooms.find((room) => room.id === roomId)?.building_id
+  const roomBuildingId = useMemo(
+    () => rooms.find((room) => room.id === roomId)?.building_id,
+    [rooms, roomId],
+  )
+  const sortedClasses = useMemo(
+    () => [...classes].sort((a, b) => a.name.localeCompare(b.name)),
+    [classes],
+  )
+  const sortedTeachers = useMemo(
+    () => [...teachers].sort((a, b) => a.name.localeCompare(b.name)),
+    [teachers],
+  )
+  const sortedRooms = useMemo(
+    () => [...rooms].sort((a, b) => a.name.localeCompare(b.name)),
+    [rooms],
+  )
   const { data: weekGridVersions } = useWeekGridVersions(weekStart, {
     classId,
     buildingId: buildings.find((row) => row.id === roomBuildingId && row.has_own_grid !== false)?.id ?? null,
@@ -978,7 +995,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
                   style={{ minWidth: '200px' }}
                 >
                   <option value="">Selecionar turma</option>
-                  {[...classes].sort((a, b) => a.name.localeCompare(b.name)).map(c => (
+                  {sortedClasses.map(c => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </CFormSelect>
@@ -997,7 +1014,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
                   style={{ minWidth: '200px' }}
                 >
                   <option value="">Selecionar professor</option>
-                  {[...teachers].sort((a, b) => a.name.localeCompare(b.name)).map(t => (
+                  {sortedTeachers.map(t => (
                     <option key={t.id} value={t.id}>{t.name}</option>
                   ))}
                 </CFormSelect>
@@ -1016,7 +1033,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
                   style={{ minWidth: '200px' }}
                 >
                   <option value="">Selecionar sala</option>
-                  {[...rooms].sort((a, b) => a.name.localeCompare(b.name)).map(r => (
+                  {sortedRooms.map(r => (
                     <option key={r.id} value={r.id}>{roomOptionLabel(r, buildings, multiBuilding)}</option>
                   ))}
                 </CFormSelect>

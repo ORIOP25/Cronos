@@ -1,6 +1,6 @@
 import { useOrganization } from '@clerk/react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import apiClient from '../../apiClient'
+import { useApiClient } from '../../ApiClientContext'
 import { HEAVY_GC_TIME, invalidateOrgQueries, orgQueryKey } from '../queryKeys'
 import { invalidatePreparationQueries } from '../readiness/data'
 
@@ -49,6 +49,7 @@ function useOrganizationId() {
 }
 
 export function useCalendarEvents() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   return useQuery({
     queryKey: orgQueryKey(RESOURCES.calendar, orgId),
@@ -59,6 +60,7 @@ export function useCalendarEvents() {
 }
 
 export function useCreateCalendarEvent() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
@@ -71,12 +73,14 @@ export function useCreateCalendarEvent() {
 }
 
 export function usePreviewCalendarEventChange() {
+  const apiClient = useApiClient()
   return useMutation({
     mutationFn: (payload) => apiClient.post('/school/calendar-events/preview', payload),
   })
 }
 
 export function useUpdateCalendarEvent() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
@@ -89,6 +93,7 @@ export function useUpdateCalendarEvent() {
 }
 
 export function useDeleteCalendarEvent() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
@@ -101,6 +106,7 @@ export function useDeleteCalendarEvent() {
 }
 
 export function useSchoolSettings() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   return useQuery({
     queryKey: orgQueryKey(RESOURCES.settings, orgId),
@@ -111,6 +117,7 @@ export function useSchoolSettings() {
 }
 
 export function useSchedulePriorities() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   return useQuery({
     queryKey: orgQueryKey(RESOURCES.schedulePriorities, orgId),
@@ -121,6 +128,7 @@ export function useSchedulePriorities() {
 }
 
 export function useUpdateSchedulePriorities() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
@@ -134,6 +142,7 @@ export function useUpdateSchedulePriorities() {
 }
 
 export function useClassHourSettings() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   return useQuery({
     queryKey: orgQueryKey(RESOURCES.classHours, orgId),
@@ -144,6 +153,7 @@ export function useClassHourSettings() {
 }
 
 export function useUpdateClassHourSettings() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
@@ -157,6 +167,7 @@ export function useUpdateClassHourSettings() {
 }
 
 function usePublicLinkSettings(resource, path) {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   return useQuery({
     queryKey: orgQueryKey(resource, orgId),
@@ -181,10 +192,12 @@ export function usePublicTimetable() {
 }
 
 export function useSetPublicTimetableEnabled() {
+  const apiClient = useApiClient()
   return usePublicLinkMutation(RESOURCES.publicTimetable, (enabled) => apiClient.put('/school/settings/public-timetable', { enabled }))
 }
 
 export function useRegeneratePublicTimetable() {
+  const apiClient = useApiClient()
   return usePublicLinkMutation(RESOURCES.publicTimetable, () => apiClient.post('/school/settings/public-timetable/regenerate'))
 }
 
@@ -193,15 +206,18 @@ export function useFreeRooms() {
 }
 
 export function useSetFreeRoomsEnabled() {
+  const apiClient = useApiClient()
   return usePublicLinkMutation(RESOURCES.freeRooms, (enabled) => apiClient.put('/school/settings/free-rooms', { enabled }))
 }
 
 export function useRegenerateFreeRooms() {
+  const apiClient = useApiClient()
   return usePublicLinkMutation(RESOURCES.freeRooms, () => apiClient.post('/school/settings/free-rooms/regenerate'))
 }
 
 // The switches are read from the current member, which teachers and the menu also use.
 export function useSaveLessonSwitches() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
@@ -219,6 +235,7 @@ export function useSaveLessonSwitches() {
 }
 
 export function useSoftResetSchoolYear() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
@@ -233,6 +250,7 @@ export function useSoftResetSchoolYear() {
 }
 
 export function useUpsertSchoolSettings() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
@@ -247,13 +265,14 @@ export function useUpsertSchoolSettings() {
 
 const buildingScope = (buildingId) => (buildingId ? ['building', buildingId] : [])
 
-const postForBuilding = (url, payload, buildingId) => (
+const postForBuilding = (apiClient, url, payload, buildingId) => (
   buildingId
     ? apiClient.post(url, payload, { params: { building_id: buildingId } })
     : apiClient.post(url, payload)
 )
 
 export function useGridSettings(buildingId) {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   return useQuery({
     queryKey: orgQueryKey(RESOURCES.gridSettings, orgId, ...buildingScope(buildingId)),
@@ -272,6 +291,7 @@ export function useGridSettings(buildingId) {
 }
 
 export function useGridConfiguration(buildingId) {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   return useQuery({
     queryKey: orgQueryKey(RESOURCES.gridConfiguration, orgId, ...buildingScope(buildingId)),
@@ -286,6 +306,7 @@ export function useGridConfiguration(buildingId) {
 }
 
 export function useGridChangePending(buildingId) {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   return useQuery({
     queryKey: orgQueryKey(RESOURCES.gridChangesPending, orgId, ...buildingScope(buildingId)),
@@ -300,6 +321,7 @@ export function useGridChangePending(buildingId) {
 }
 
 export function useSaveGridSettings() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
@@ -313,16 +335,18 @@ export function useSaveGridSettings() {
 }
 
 export function useGridChangePreview() {
+  const apiClient = useApiClient()
   return useMutation({
-    mutationFn: ({ buildingId, ...payload }) => postForBuilding('/school/grid-changes/preview', payload, buildingId),
+    mutationFn: ({ buildingId, ...payload }) => postForBuilding(apiClient, '/school/grid-changes/preview', payload, buildingId),
   })
 }
 
 export function useGridChangePropose() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ buildingId, ...payload }) => postForBuilding('/school/grid-changes', payload, buildingId),
+    mutationFn: ({ buildingId, ...payload }) => postForBuilding(apiClient, '/school/grid-changes', payload, buildingId),
     onSuccess: () => {
       void invalidateOrgQueries(queryClient, orgId, GRID_DEPENDENCIES)
       void invalidatePreparationQueries(queryClient, orgId)
@@ -331,10 +355,11 @@ export function useGridChangePropose() {
 }
 
 export function useRegenerateGrid() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: ({ buildingId, ...payload }) => postForBuilding('/school/grid-settings/regenerate', payload, buildingId),
+    mutationFn: ({ buildingId, ...payload }) => postForBuilding(apiClient, '/school/grid-settings/regenerate', payload, buildingId),
     onSuccess: () => {
       void invalidateOrgQueries(queryClient, orgId, GRID_DEPENDENCIES)
       void invalidatePreparationQueries(queryClient, orgId)
@@ -343,6 +368,7 @@ export function useRegenerateGrid() {
 }
 
 export function useAvailabilityHeatmap() {
+  const apiClient = useApiClient()
   const orgId = useOrganizationId()
   return useQuery({
     queryKey: orgQueryKey(RESOURCES.heatmap, orgId),

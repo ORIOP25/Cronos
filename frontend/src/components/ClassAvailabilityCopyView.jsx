@@ -13,6 +13,7 @@ const ClassAvailabilityCopyView = ({ originClassId, selectedIds, onToggle }) => 
   const classes = useMemo(() => classesQuery.data ?? [], [classesQuery.data])
   const courses = useMemo(() => coursesQuery.data ?? [], [coursesQuery.data])
   const courseById = useMemo(() => new Map(courses.map((course) => [course.id, course])), [courses])
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds])
 
   const groups = useMemo(() => {
     const byCourse = new Map()
@@ -67,7 +68,7 @@ const ClassAvailabilityCopyView = ({ originClassId, selectedIds, onToggle }) => 
               key={item.id}
               id={`class-availability-target-${item.id}`}
               label={item.name}
-              checked={selectedIds.includes(item.id)}
+              checked={selectedIdSet.has(item.id)}
               onChange={() => onToggle(item.id)}
             />
           ))}

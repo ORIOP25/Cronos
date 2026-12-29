@@ -16,7 +16,6 @@
 .week-grid__classes { flex: 0 1 auto; max-width: 48%; overflow: hidden; color: var(--cronos-ink-muted); font-size: .68rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .week-grid__secondary { overflow: hidden; color: var(--cronos-ink-muted); font-size: .72rem; text-overflow: ellipsis; white-space: nowrap; }
 .week-grid__details { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; min-width: 0; }
-.week-grid__status { margin-top: 3px; color: var(--cronos-ink-muted); font-size: .7rem; font-weight: 600; }
 .week-grid__action { flex: 0 0 auto; color: var(--cronos-ink); font-size: .68rem; font-weight: 700; }
 .week-grid__action--completed { color: var(--color-state-given, #2e7d32); }
 .week-grid__time-end { display: block; color: var(--cronos-ink-muted); font-weight: 400; }
