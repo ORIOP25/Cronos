@@ -212,6 +212,8 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     "publication_conflict": {
         "message": "O último dia publicado mudou entretanto. Atualize e tente novamente.",
     },
+    "export_busy": {"message": "Tente dentro de momentos.", "retryable": True},
+    "export_no_lessons": {"message": "Não há aulas nessas datas."},
     "proposal_preview_forbidden": {"message": "Só a direção pode ver a proposta pendente."},
     "proposal_not_found": {"message": "Proposta não encontrada."},
     "INTERNSHIP_FLOW_INVALID": {

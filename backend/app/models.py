@@ -2994,5 +2994,68 @@ class StudentGroupClass(Base):
     )
 
 
+class ScheduleExport(Base):
+    """Record of one generated timetable export (never the file itself)."""
+
+    __tablename__ = "schedule_export"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey(FK_ORG_ID, ondelete="CASCADE", name="fk_schedule_export_organization"),
+        nullable=False,
+    )
+    school_year_id: Mapped[int] = mapped_column(
+        ForeignKey(
+            "scheduler_school_year.id",
+            ondelete="CASCADE",
+            name="fk_schedule_export_school_year",
+        ),
+        nullable=False,
+    )
+    export_kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    date_from: Mapped[date_type] = mapped_column(Date, nullable=False)
+    date_to: Mapped[date_type] = mapped_column(Date, nullable=False)
+    version_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "scheduler_version_v1.id",
+            ondelete="SET NULL",
+            name="fk_schedule_export_version",
+        ),
+        nullable=True,
+    )
+    input_revision: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    revision_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    payload: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    created_by_membership_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "created_by_membership_id"],
+            ["organization_membership.organization_id", FK_MEMBERSHIP_ID],
+            name="fk_schedule_export_created_by_membership_id_org",
+            ondelete="SET NULL (created_by_membership_id)",
+        ),
+        CheckConstraint(
+            "export_kind IN ('PDF_CLASSES', 'PDF_TEACHERS', 'PDF_ZIP', 'ESCHOOLING')",
+            name="ck_schedule_export_export_kind",
+        ),
+        Index(
+            "ix_schedule_export_org_year_created",
+            "organization_id",
+            "school_year_id",
+            "created_at",
+            "id",
+        ),
+    )
+
+
 # Register the replacement curricular tables in the shared Alembic metadata.
 from app.scheduler.infrastructure import models as scheduler_v1_models  # noqa: E402,F401
