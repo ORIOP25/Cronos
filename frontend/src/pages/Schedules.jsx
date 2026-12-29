@@ -14,7 +14,7 @@ import {
   useSchedulerStatus, useCurrentDraftSummary, useApproveDraft, useRejectDraft,
   useGenerateSchedule, useScheduleTaskStatus, useCancelScheduleTask,
   useWeekSchedule, useDeadlineAuthorizations, useGrantDeadlineAuthorizations,
-  useRevokeDeadlineAuthorization, useRemoveLesson, useWeekOffers,
+  useRevokeDeadlineAuthorization, useRemoveLesson, useWeekOffers, TERMINAL_JOB_STATUSES,
 } from '../features/scheduling/data'
 import { usePrevalidation } from '../features/readiness/data'
 import { useBuildings, useClasses, useClassDetails, useRooms, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
@@ -476,8 +476,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   // Refresh scheduler state after a durable generation job finishes.
   useEffect(() => {
     const status = jobData?.status
-    const terminal = ['SUCCEEDED', 'FAILED', 'CANCELLED', 'STALE', 'INFEASIBLE', 'INCONCLUSIVE']
-    if (effectiveJobId && terminal.includes(status)) {
+    if (effectiveJobId && TERMINAL_JOB_STATUSES.includes(status)) {
       void refetchSchedulerStatus()
       void refetchCurrentDraft()
       clearStoredJobId(jobStorageKey)

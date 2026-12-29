@@ -9,8 +9,7 @@ import {
   orderedIds,
   selectedModulesInOrder,
 } from './moduleValues'
-
-const formatHours = (hours) => Number((Number(hours) || 0).toFixed(1))
+import { formatHours } from '../../utils/formatUtils'
 
 const teacherIssue = (module) => {
   if (module.teacher_id == null) return 'Sem professor'

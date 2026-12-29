@@ -56,6 +56,7 @@ import {
   useTeacherAvailability,
   useTeacherPresence,
   useTeacherProgress,
+  useCancelOccurrence,
   useDecideLessonApprovals,
   useLessonApprovals,
   useUpdateOccurrence,
@@ -1076,6 +1077,25 @@ describe('vertical feature data hooks', () => {
       ['debts', 'org-a'],
       ['weekSchedule', 'org-a'],
       ['classes', 'org-a'],
+    ]))
+  })
+
+  it('invalidates every operational root after cancelling an occurrence', async () => {
+    const { queryClient, wrapper } = createHarness()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const mutation = renderHook(() => useCancelOccurrence(), { wrapper })
+
+    await act(() => mutation.result.current.mutateAsync({ id: 9, version: 2 }))
+
+    expect(invalidate.mock.calls.map(([options]) => options.queryKey)).toEqual(expect.arrayContaining([
+      ['occurrences', 'org-a'],
+      ['debts', 'org-a'],
+      ['weekSchedule', 'org-a'],
+      ['classes', 'org-a'],
+      ['substitute-recommendations', 'org-a'],
+      ['substitute-diagnostics', 'org-a'],
+      ['dashboard', 'org-a'],
+      ['teacher-progress', 'org-a'],
     ]))
   })
 

@@ -58,6 +58,7 @@ vi.mock('../hooks/useRole', () => ({
 }))
 
 vi.mock('../features/scheduling/data', () => ({
+  TERMINAL_JOB_STATUSES: ['SUCCEEDED', 'FAILED', 'CANCELLED', 'STALE', 'INFEASIBLE', 'INCONCLUSIVE'],
   useSchedulerStatus: () => ({ data: mocks.status, refetch: mocks.schedulerStatusRefetch }),
   useCurrentDraftSummary: () => ({ data: mocks.currentDraft, refetch: mocks.currentDraftRefetch }),
   useApproveDraft: () => ({ mutateAsync: mocks.approve, isPending: false }),

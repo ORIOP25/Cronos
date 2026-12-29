@@ -601,9 +601,16 @@ const DraftPanel = ({
     ),
     [deadlineAuthorizations],
   )
-  const classNames = new Map(classes.map((row) => [row.id, row.name]))
-  const exceptionRows = (draft.exceptions || []).map((row) => exceptionText(row, classNames))
-  const shortfallRows = (draft.rule_shortfalls || []).map(shortfallText)
+  const classNames = useMemo(() => new Map(classes.map((row) => [row.id, row.name])), [classes])
+  const exceptionRows = useMemo(
+    () => (draft.exceptions || []).map((row) => exceptionText(row, classNames)),
+    [draft.exceptions, classNames],
+  )
+  const shortfallRows = useMemo(
+    () => (draft.rule_shortfalls || []).map(shortfallText),
+    [draft.rule_shortfalls],
+  )
+  const warningRows = useMemo(() => warningLines(draft.warnings), [draft.warnings])
   const approveLabel = isPartial
     ? (unplacedTotalMinutes > 0
         ? `Aprovar com ${formatDurationMinutes(unplacedTotalMinutes)} por colocar`
@@ -736,7 +743,7 @@ const DraftPanel = ({
             </div>
           )}
 
-          {warningLines(draft.warnings).map(({ warning, text }) => (
+          {warningRows.map(({ warning, text }) => (
             <div key={warning} className="small text-warning-emphasis mb-1">{text}</div>
           ))}
 

@@ -33,6 +33,7 @@ import RoomTypeBadge from '../components/RoomTypeBadge'
 import { getApiErrorMessage, getApiErrorCode, getClassModuleErrorMessage, isApiErrorBlock, isApiErrorTransient } from '../utils/apiErrors'
 import { useAttemptScope } from '../hooks/useAttemptScope'
 import { formatGradeLevel } from '../utils/presentation'
+import { formatHours } from '../utils/formatUtils'
 import { EXTERNAL_CODE_LABEL, EXTERNAL_CODE_MAX_LENGTH } from '../utils/externalCode'
 
 // ==========================================
@@ -50,9 +51,6 @@ const jointOtherClassNames = (subject, classId) => (
     .map((cls) => cls.class_name)
     .join(', ')
 )
-
-/** Mostra horas decimais sem ruído de vírgula flutuante (ex.: 25, 12.5). */
-const formatHours = (hours) => Number((Number(hours) || 0).toFixed(1))
 
 // ==========================================
 //  SUB-COMPONENT: Card de disciplina com dropdown de professor
