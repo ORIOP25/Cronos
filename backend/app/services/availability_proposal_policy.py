@@ -29,6 +29,7 @@ HEADERS = ("key", "json")
 MODE_WEEKLY = "weekly"
 MODE_TOTAL = "total"
 _MODE_VALUES = frozenset({MODE_WEEKLY, MODE_TOTAL})
+_PAYLOAD_MODE = "payload.mode"
 MARK_SCORES = {"main": LESSONS_SCORE, "extra": ADDITIONAL_SCORE, "roles": ROLES_SCORE}
 _WEEK_ERROR = (
     "Só é possível importar propostas de uma semana. "
@@ -456,7 +457,7 @@ def _parse_proposal_row(
         return None
     try:
         data = json.loads(raw)
-    except (json.JSONDecodeError, ValueError, TypeError, RecursionError):
+    except (json.JSONDecodeError, TypeError, RecursionError):
         _issue(
             issues,
             "json_invalid",
@@ -509,14 +510,14 @@ def _parse_proposal_row(
     if not isinstance(payload, dict):
         _issue(issues, "field_invalid", "Indique um objeto.", line, "payload")
         return None
-    mode = _text(payload, "mode", "payload.mode", line, issues)
+    mode = _text(payload, "mode", _PAYLOAD_MODE, line, issues)
     if mode is not None and mode not in _MODE_VALUES:
         _issue(
             issues,
             "mode_invalid",
             "Modo desconhecido. Use weekly ou total.",
             line,
-            "payload.mode",
+            _PAYLOAD_MODE,
         )
         mode = None
     cells = _parse_cells(payload, line, issues)
@@ -702,7 +703,7 @@ def _resolve_proposal(
         full_day_timeslot_ids.update(block.timeslot_id for block in blocks)
 
     if parsed.mode == MODE_TOTAL and not any(building.blocks for building in school.buildings):
-        _no_blocks(issues, parsed.line, "payload.mode")
+        _no_blocks(issues, parsed.line, _PAYLOAD_MODE)
 
     lunches: list[_ResolvedLunch] = []
     lunch_by_day: dict[int, _ResolvedLunch] = {}
@@ -843,7 +844,7 @@ def analyse_proposals(
             failed.add(proposal.teacher_process)
             continue
         valid_by_teacher[proposal.teacher_process].append(valid)
-        lessons, extras, roles = _kind_counts([cell for cell in proposal.cells])
+        lessons, extras, roles = _kind_counts(proposal.cells)
         counts["proposals"] += 1
         counts["lessons"] += lessons
         counts["extras"] += extras

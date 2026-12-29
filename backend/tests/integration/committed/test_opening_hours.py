@@ -116,10 +116,10 @@ async def _load(db_session, seed, values: dict[str, str]):
 
 async def _load_error(db_session, seed, values: dict[str, str]) -> AppError:
     content = _filled(await _template(db_session, seed), values)
+    request = _request(content)
+    actor = _actor(seed)
     with pytest.raises(AppError) as raised:
-        await bulk_import_service.commit_import(
-            db_session, _request(content), seed.organization.id, _actor(seed)
-        )
+        await bulk_import_service.commit_import(db_session, request, seed.organization.id, actor)
     return raised.value
 
 
@@ -311,7 +311,9 @@ async def test_i01_the_opening_value_plus_the_counted_hours_cannot_pass_the_modu
 
     assert _errors(response) == [("hours_above_counted", 2)]
     message = next(item.message for item in response.issues if item.severity == "error")
-    assert "23" in message and "3" in message and "25" in message
+    assert "23" in message
+    assert "3" in message
+    assert "25" in message
     assert (await _validate(db_session, seed, {"A": "22"})).can_commit is True
     error = await _load_error(db_session, seed, {"A": "23"})
     assert error.code == "bulk_import_validation_failed"
@@ -327,7 +329,8 @@ async def test_r48_more_hours_than_the_module_has_in_that_class_is_a_line_error(
     assert _errors(response) == [("hours_above_module", 2)]
     (issue,) = response.issues
     assert issue.field == "hours_given"
-    assert "30" in issue.message and "25" in issue.message
+    assert "30" in issue.message
+    assert "25" in issue.message
     error = await _load_error(db_session, seed, {"A": "30"})
     assert error.code == "bulk_import_validation_failed"
     assert await _executions(db_session) == 0
@@ -548,7 +551,8 @@ async def test_r40_resetting_the_year_annuls_the_hours_and_loading_again_works(d
     await _load(db_session, seed, {"A": "12"})
     assert await _given(db_session, seed) == 720
     revisions = [revision for _, revision, _ in await _origin_entries(db_session, seed)]
-    assert revisions == sorted(set(revisions)) and revisions[-1] == len(revisions)
+    assert revisions == sorted(set(revisions))
+    assert revisions[-1] == len(revisions)
 
 
 async def test_a_module_that_changed_teacher_has_its_hours_moved_to_the_new_holder(db_session):
@@ -641,7 +645,8 @@ async def test_w12_a_joint_module_with_different_hours_between_classes_is_a_warn
         ("joint_hours_differ", 2),
         ("joint_hours_differ", 3),
     ]
-    assert "10" in warnings[0].message and "8" in warnings[0].message
+    assert "10" in warnings[0].message
+    assert "8" in warnings[0].message
     equal = await _validate(db_session, seed, {"A": "8", "B": "8"})
     assert [item for item in equal.issues if item.severity == "warning"] == []
     commit = await _load(db_session, seed, {"A": "10", "B": "8"})
@@ -1013,7 +1018,10 @@ async def test_the_value_errors_name_the_class_the_module_and_both_values(db_ses
     response = await _validate(db_session, seed, {"A": "30"})
 
     message = response.issues[0].message
-    assert "A" in message and "Module" in message and "30" in message and "25" in message
+    assert "A" in message
+    assert "Module" in message
+    assert "30" in message
+    assert "25" in message
 
 
 async def test_a_value_equal_to_the_recorded_one_skips_the_checks(db_session):

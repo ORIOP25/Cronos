@@ -19,7 +19,10 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../features/scheduling/data', () => ({
+  TERMINAL_JOB_STATUSES: ['SUCCEEDED', 'FAILED', 'CANCELLED', 'STALE', 'INFEASIBLE', 'INCONCLUSIVE'],
   useSchedulerStatus: () => ({ data: mocks.status, refetch: vi.fn() }),
+  useSchedulerPublication: () => ({ data: null, refetch: vi.fn() }),
+  useSetPublication: () => ({ mutateAsync: vi.fn(), isPending: false, reset: vi.fn() }),
   useCurrentDraftSummary: () => ({ data: null, refetch: vi.fn() }),
   useApproveDraft: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useRejectDraft: () => ({ mutateAsync: vi.fn(), isPending: false }),

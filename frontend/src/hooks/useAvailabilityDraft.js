@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { AVAILABILITY_SCORES } from '../constants'
-import { normalizeTimeLabel } from '../utils/formatUtils'
+import { normalizeTimeLabel, toIsoDate } from '../utils/formatUtils'
 
 const { AULAS } = AVAILABILITY_SCORES
 
@@ -10,7 +10,6 @@ const parseKey = (key) => key.split(':').map(Number)
 const withoutWeekTwo = (edits) => Object.fromEntries(
   Object.entries(edits).filter(([key]) => parseKey(key)[0] !== 2)
 )
-const todayIso = () => new Date().toLocaleDateString('sv-SE')
 
 const countDifferences = (edits, persisted) => (
   Object.keys(edits).filter((key) => (edits[key] ?? null) !== (persisted[key] ?? null)).length
@@ -96,7 +95,7 @@ export function useAvailabilityDraft({ timeslots, availability, disabled, kind =
       setLunchEdits((current) => withoutWeekTwo(current))
       return
     }
-    setAlternationEdit(persistedAlternation ?? todayIso())
+    setAlternationEdit(persistedAlternation ?? toIsoDate(new Date()))
     // A semana 2 em branco seria "sem aulas"; parte da semana 1 se ainda não tem nada.
     const weekTwoEmpty = !Object.keys(marks).some((key) => parseKey(key)[0] === 2 && marks[key] != null)
     if (weekTwoEmpty) {

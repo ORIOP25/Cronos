@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react'
 import { useParams } from 'react-router-dom'
+import FeedbackBanner from '../components/FeedbackBanner'
 import StatePanel from '../components/StatePanel'
 import WeekGrid from '../components/WeekGrid'
 import WeekNavigator from '../components/WeekNavigator'
 import { usePublicClassWeek, usePublicTimetable } from '../features/publicTimetable/data'
 import { isUnavailableLink } from '../utils/publicRequest'
 import { DAY_LABELS } from '../constants'
-import { getCurrentWeekMonday, toWeekMonday } from '../utils/formatUtils'
+import { addDays, formatDate, getCurrentWeekMonday, toWeekMonday } from '../utils/formatUtils'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 
 const CANCELLED_LABEL = 'Sem aula'
@@ -65,17 +66,36 @@ function DayPicker({ days, value, onChange }) {
   )
 }
 
-function ClassWeek({ token, classId, weekStart, timeslots }) {
+function ClassWeek({
+  token,
+  classId,
+  weekStart,
+  timeslots,
+  publishByPeriodsEnabled,
+  publishedUntil,
+}) {
   const weekQuery = usePublicClassWeek(token, classId, weekStart)
   const isWide = useMediaQuery(WIDE_SCREEN_QUERY)
   const days = useMemo(() => [...new Set(timeslots.map((slot) => slot.day_of_week))].sort((left, right) => left - right), [timeslots])
   const [chosenDay, setChosenDay] = useState(todayDayOfWeek)
   const day = days.includes(chosenDay) ? chosenDay : days[0]
   const allSlots = useMemo(() => (weekQuery.data ?? []).map(toGridSlot), [weekQuery.data])
+  const publishedSlots = useMemo(() => {
+    if (!publishByPeriodsEnabled) return allSlots
+    if (!publishedUntil) return []
+    return allSlots.filter((slot) => !slot.date || slot.date <= publishedUntil)
+  }, [allSlots, publishByPeriodsEnabled, publishedUntil])
+  const weekEnd = addDays(weekStart, 6)
+  const weekFullyUnpublished = publishByPeriodsEnabled
+    && (!publishedUntil || weekStart > publishedUntil)
+  const weekPartiallyPublished = publishByPeriodsEnabled
+    && Boolean(publishedUntil)
+    && publishedUntil >= weekStart
+    && publishedUntil < weekEnd
   // On a phone the grid shows one day: only that day's rows and lessons.
-  const slots = isWide ? allSlots : allSlots.filter((slot) => slot.timeslot.day_of_week === day)
+  const slots = isWide ? publishedSlots : publishedSlots.filter((slot) => slot.timeslot.day_of_week === day)
   // A week under another grid version keeps its own lesson times as rows.
-  const rows = useMemo(() => [...timeslots, ...allSlots.map((slot) => slot.timeslot)], [timeslots, allSlots])
+  const rows = useMemo(() => [...timeslots, ...publishedSlots.map((slot) => slot.timeslot)], [timeslots, publishedSlots])
   const gridTimeslots = isWide ? rows : rows.filter((slot) => slot.day_of_week === day)
 
   if (weekQuery.isError) {
@@ -89,14 +109,33 @@ function ClassWeek({ token, classId, weekStart, timeslots }) {
     )
   }
 
+  if (weekFullyUnpublished) {
+    return (
+      <StatePanel
+        state="empty"
+        title={publishedUntil
+          ? `Publicado até ${formatDate(publishedUntil)}`
+          : 'O horário ainda não foi publicado.'}
+      />
+    )
+  }
+
   return (
     <>
+      {weekPartiallyPublished && (
+        <div className="mb-3">
+          <FeedbackBanner tone="info">
+            {`Publicado até ${formatDate(publishedUntil)}. Os dias seguintes ainda não estão publicados.`}
+          </FeedbackBanner>
+        </div>
+      )}
       {!isWide && <DayPicker days={days} value={day} onChange={setChosenDay} />}
       <WeekGrid
         slots={slots}
         isLoading={weekQuery.isLoading}
         baseTimeslots={gridTimeslots}
         weekStart={weekStart}
+        publishedUntil={publishByPeriodsEnabled ? publishedUntil : null}
         emptyTitle={isWide ? 'Sem aulas nesta semana' : 'Sem aulas neste dia'}
         emptyDescription={isWide ? 'Escolha outra semana para consultar o horário.' : 'Escolha outro dia ou outra semana.'}
       />
@@ -164,7 +203,16 @@ export default function PublicTimetable() {
           )}
         </div>
         {classId
-          ? <ClassWeek token={token} classId={classId} weekStart={weekStart} timeslots={timetable.timeslots} />
+          ? (
+            <ClassWeek
+              token={token}
+              classId={classId}
+              weekStart={weekStart}
+              timeslots={timetable.timeslots}
+              publishByPeriodsEnabled={Boolean(timetable.publish_by_periods_enabled)}
+              publishedUntil={timetable.published_until ?? null}
+            />
+          )
           : <StatePanel state="empty" title="Escolha a turma" />}
       </>
     )

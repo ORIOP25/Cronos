@@ -131,7 +131,7 @@ export const useCancelOccurrence = () => {
       })
     },
     onSuccess: () => {
-      void invalidateOrgQueries(queryClient, orgId, ['occurrences', 'debts', 'weekSchedule', 'classes', 'substitute-diagnostics', 'dashboard', 'teacher-progress'])
+      void invalidateOrgQueries(queryClient, orgId, OCCURRENCE_QUERY_ROOTS)
     },
   })
 }

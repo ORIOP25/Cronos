@@ -190,13 +190,13 @@ class TestDeadlineAuthorizationCrudAndIsolation:
 
         headers = _auth_headers("s7_crud_admin")
 
-        # Initial empty list (admin & active teacher)
+        # Initial empty list (admin); W10 hides the route from teachers.
         initial = await async_client.get(BASE_URL, headers=headers)
         assert initial.status_code == 200
         assert initial.json() == {"items": []}
 
         teacher_read = await async_client.get(BASE_URL, headers=clerk_teacher_headers)
-        assert teacher_read.status_code == 200
+        assert teacher_read.status_code == 403
 
         # Non-admin forbidden on POST / DELETE
         forbidden_post = await async_client.post(

@@ -2431,7 +2431,6 @@ async def decide_occurrence(
         await _decide_joint(
             db,
             organization_id,
-            occurrence_id,
             payload,
             item,
             year,
@@ -2458,7 +2457,6 @@ async def decide_occurrence(
 async def _decide_joint(
     db: AsyncSession,
     organization_id: int,
-    occurrence_id: int,
     payload: schemas.LessonOccurrenceUpdate,
     item: Mapping,
     year: models.SchedulerSchoolYear,

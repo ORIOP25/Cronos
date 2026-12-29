@@ -14,7 +14,8 @@ import {
   useSchedulerStatus, useCurrentDraftSummary, useApproveDraft, useRejectDraft,
   useGenerateSchedule, useScheduleTaskStatus, useCancelScheduleTask,
   useWeekSchedule, useDeadlineAuthorizations, useGrantDeadlineAuthorizations,
-  useRevokeDeadlineAuthorization, useRemoveLesson, useWeekOffers,
+  useRevokeDeadlineAuthorization, useRemoveLesson, useWeekOffers, useSchedulerPublication,
+  TERMINAL_JOB_STATUSES,
 } from '../features/scheduling/data'
 import { usePrevalidation } from '../features/readiness/data'
 import { useBuildings, useClasses, useClassDetails, useRooms, useTimeslots, useWeekGridVersions } from '../features/catalog/data'
@@ -31,6 +32,7 @@ import CreateLessonModal from '../components/schedules/CreateLessonModal'
 import LessonHistory from '../components/schedules/LessonHistory'
 import KPISidebar from '../components/schedules/KPISidebar'
 import DraftPanel, { DeadlineAuthorizationsList } from '../components/schedules/DraftPanel'
+import PublicationBar from '../components/schedules/PublicationBar'
 import GenerationStatusPanel from '../components/schedules/GenerationStatusPanel'
 import ProposalPreviewToggle from '../components/schedules/ProposalPreviewToggle'
 import ConfirmationModal from '../components/ConfirmationModal'
@@ -244,6 +246,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
 
   // Generation data
   const { data: schedulerStatus, refetch: refetchSchedulerStatus } = useSchedulerStatus()
+  const { data: publication, refetch: refetchPublication } = useSchedulerPublication(!readOnly && !isTutorial)
   const hasPendingDraft = Boolean(schedulerStatus?.pending_proposal)
   const { data: currentDraft, refetch: refetchCurrentDraft } = useCurrentDraftSummary(
     hasPendingDraft
@@ -422,6 +425,9 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const teacherId = viewMode === 'teacher' && selectedTeacherId ? Number.parseInt(selectedTeacherId, 10) : null
   const roomId    = isAdmin && viewMode === 'room' && selectedRoomId ? Number.parseInt(selectedRoomId, 10) : null
   const weekEnd = addDays(weekStart, 6)
+  const showPublicationBar = !readOnly && !isTutorial && publication?.enabled === true
+  const weekIsUnpublished = showPublicationBar
+    && (!publication.published_until || weekEnd > publication.published_until)
   const roomBuildingId = useMemo(
     () => rooms.find((room) => room.id === roomId)?.building_id,
     [rooms, roomId],
@@ -476,8 +482,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   // Refresh scheduler state after a durable generation job finishes.
   useEffect(() => {
     const status = jobData?.status
-    const terminal = ['SUCCEEDED', 'FAILED', 'CANCELLED', 'STALE', 'INFEASIBLE', 'INCONCLUSIVE']
-    if (effectiveJobId && terminal.includes(status)) {
+    if (effectiveJobId && TERMINAL_JOB_STATUSES.includes(status)) {
       void refetchSchedulerStatus()
       void refetchCurrentDraft()
       clearStoredJobId(jobStorageKey)
@@ -717,6 +722,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
         {...(canCreateLesson ? { onCreateLesson: openCreateLesson } : {})}
         createMode={gridCreateMode}
         weekOffers={gridCreateMode ? weekOfferSlots : NO_WEEK_OFFERS}
+        publishedUntil={showPublicationBar ? (publication?.published_until ?? null) : null}
       />
     )
   }
@@ -974,6 +980,10 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
           )}
       </div>
 
+      {showPublicationBar && (
+        <PublicationBar publication={publication} refetchPublication={refetchPublication} />
+      )}
+
       {/* ── View controls ── */}
       <CCard className="border-0 mb-3 schedule-controls">
         <CCardBody className="py-2 px-3">
@@ -1087,6 +1097,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
           <span>
             Grelha semanal
             {hasPendingDraft && <CBadge color="warning" className="ms-2">Proposta pendente</CBadge>}
+            {weekIsUnpublished && <span className="small text-muted fw-normal ms-2">Por publicar</span>}
           </span>
           <div className="d-flex align-items-center gap-2">
             {createModeActive && loadingWeekOffers && (

@@ -32,6 +32,12 @@ const WEEK = [
   },
 ]
 
+const FULL_WEEK_TIMESLOTS = [0, 1, 2, 3, 4].map((day) => ({
+  day_of_week: day,
+  start_time: '09:00',
+  end_time: '10:00',
+}))
+
 function jsonResponse(status, body) {
   return Promise.resolve(new Response(JSON.stringify(body), {
     status,
@@ -174,6 +180,80 @@ describe('PublicTimetable', () => {
 
     expect(await screen.findByRole('heading', { name: 'O horário ainda não está disponível.' })).toBeInTheDocument()
     expect(screen.queryByText('Volte mais tarde.')).not.toBeInTheDocument()
+  })
+
+  it('cuts a partly published week after the published day and notes the rest', async () => {
+    mockApi({
+      summary: [200, { ...SUMMARY, publish_by_periods_enabled: true, published_until: '2027-07-28' }],
+      week: [200, [
+        ...WEEK,
+        {
+          date: '2027-07-29', day_of_week: 3, start_time: '09:00', end_time: '10:00',
+          subject_id: 5, subject_name: 'Química', room_name: 'Sala 5', status: 'SCHEDULED',
+        },
+      ]],
+    })
+    renderPage()
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Turma' }), { target: { value: '7' } })
+
+    expect(await screen.findByText(
+      'Publicado até 28/07/2027. Os dias seguintes ainda não estão publicados.',
+    )).toBeInTheDocument()
+    expect(await screen.findByRole('gridcell', { name: /Português/ })).toBeInTheDocument()
+    expect(screen.queryByRole('gridcell', { name: /Química/ })).not.toBeInTheDocument()
+  })
+
+  it('marks the days after the published day and their empty cells in a partly published week', async () => {
+    mockApi({
+      summary: [200, {
+        ...SUMMARY,
+        timeslots: FULL_WEEK_TIMESLOTS,
+        publish_by_periods_enabled: true,
+        published_until: '2027-07-28',
+      }],
+      week: [200, WEEK],
+    })
+    renderPage()
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Turma' }), { target: { value: '7' } })
+
+    expect(await screen.findByText(
+      'Publicado até 28/07/2027. Os dias seguintes ainda não estão publicados.',
+    )).toBeInTheDocument()
+    expect(await screen.findByRole('gridcell', { name: /Português/ })).toBeInTheDocument()
+    const headers = screen.getAllByRole('columnheader')
+    const headerOf = (weekday) => headers.find((header) => (
+      header.getAttribute('aria-label')?.startsWith(weekday)
+    ))
+    expect(within(headerOf('Quarta')).queryByText('Por publicar')).not.toBeInTheDocument()
+    expect(within(headerOf('Quinta')).getByText('Por publicar')).toBeInTheDocument()
+    expect(within(headerOf('Sexta')).getByText('Por publicar')).toBeInTheDocument()
+    const unavailableCells = screen.getAllByRole('cell', { name: 'Dia ainda não publicado' })
+    expect(unavailableCells.length).toBeGreaterThan(0)
+    expect(unavailableCells[0]).toHaveAttribute('title', 'Dia ainda não publicado')
+  })
+
+  it('shows no lessons and the published day for a week after the published day', async () => {
+    mockApi({
+      summary: [200, { ...SUMMARY, publish_by_periods_enabled: true, published_until: '2027-07-25' }],
+    })
+    renderPage()
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Turma' }), { target: { value: '7' } })
+
+    expect(await screen.findByRole('heading', { name: 'Publicado até 25/07/2027' })).toBeInTheDocument()
+    expect(screen.queryByRole('gridcell', { name: /Matemática/ })).not.toBeInTheDocument()
+  })
+
+  it('says the timetable is not published yet when nothing was published', async () => {
+    mockApi({
+      summary: [200, { ...SUMMARY, publish_by_periods_enabled: true, published_until: null }],
+    })
+    renderPage()
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Turma' }), { target: { value: '7' } })
+
+    expect(await screen.findByRole('heading', {
+      name: 'O horário ainda não foi publicado.',
+    })).toBeInTheDocument()
+    expect(screen.queryByRole('gridcell', { name: /Matemática/ })).not.toBeInTheDocument()
   })
 
   it('omits filler description in the select-a-class prompt', async () => {

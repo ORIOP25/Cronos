@@ -250,6 +250,15 @@ export function formatDurationHours(hours) {
 }
 
 /**
+ * Mostra horas decimais sem ruído de vírgula flutuante (ex.: 25, 12.5).
+ * @param {number|null} hours
+ * @returns {number}
+ */
+export function formatHours(hours) {
+  return Number((Number(hours) || 0).toFixed(1))
+}
+
+/**
  * Verifica se uma data é posterior a outra (comparação apenas por dia).
  * @param {string} leftDate - YYYY-MM-DD
  * @param {string} rightDate - YYYY-MM-DD

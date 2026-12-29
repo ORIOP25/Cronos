@@ -28,6 +28,7 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 | 28 dez 2026 | Ensaio final com dados reais, horas das substituições marcadas, guias e fecho, fase 5 S14 e S18 | 2 | Não medidos | 10 h, quase tudo em ensaios de 25 min e nas correções que pediram | 5 | Não medidos antes da entrega | Nenhum até à entrega |
 | 28 dez 2026 | Ganhos rápidos de memória no servidor e no navegador | 4 | Não medidos | Não medidos | 2 | Não medidos antes da entrega | Nenhum até à entrega |
 | 28 dez 2026 | Melhorias de baixo custo em backend, frontend e higiene | 2 | Não medidos | Não medidos | 1 | Não medidos antes da entrega | Nenhum até à entrega |
+| 29 dez 2026 | Limpeza de avisos Sonar e leitura única do estado do scheduler | 2 | Não medidos | Não medidos | 1 | Não medidos antes da entrega | Nenhum até à entrega |
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 

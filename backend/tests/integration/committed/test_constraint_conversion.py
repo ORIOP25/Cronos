@@ -81,9 +81,17 @@ EXPECTED_SNAPSHOT_DIGEST = "78ea832bc18d382ca961c8be3e9b470bc06a62819f02f02c4fae
 
 @pytest.fixture(autouse=True)
 def _schema_at_conversion_revision(clean_database):
-    command.downgrade(_alembic_config(), CONVERSION_REVISION)
     yield
     command.upgrade(_alembic_config(), "head")
+
+
+async def _ensure_conversion_schema(db_session) -> None:
+    has_constraint = await db_session.run_sync(
+        lambda sync_session: sa.inspect(sync_session.connection()).has_table("constraint")
+    )
+    if not has_constraint:
+        await db_session.commit()
+        command.downgrade(_alembic_config(), CONVERSION_REVISION)
 
 
 def _run_conversion() -> None:
@@ -93,6 +101,7 @@ def _run_conversion() -> None:
 
 
 async def _convert(db_session) -> None:
+    await _ensure_conversion_schema(db_session)
     await db_session.commit()
     _run_conversion()
 
@@ -130,6 +139,7 @@ async def _slot(
 
 
 async def _constraint(db_session, organization_id: int, rule_type: str, **fields):
+    await _ensure_conversion_schema(db_session)
     result = await db_session.execute(
         CONSTRAINT_TABLE.insert()
         .values(organization_id=organization_id, rule_type=rule_type, **fields)
@@ -213,13 +223,13 @@ async def _count(db_session, model) -> int:
     return await db_session.scalar(select(func.count()).select_from(model))
 
 
-async def _load(db_session, seed):
+async def _load(db_session, seed, *, org_id: int | None = None, year_id: int | None = None):
     return await load_snapshot(
         db_session,
-        seed.organization.id,
+        seed.organization.id if org_id is None else org_id,
         strategy=SchedulingStrategy.COMPLETE_GENERATION,
         now_utc=NOW,
-        school_year_id=seed.year.id,
+        school_year_id=seed.year.id if year_id is None else year_id,
     )
 
 
@@ -399,19 +409,23 @@ async def test_f4_r41_r2_teacher_preferred_becomes_equivalent_marks(db_session):
         teacher_id=submitted_teacher.id,
         timeslot_id=tuesday.id,
     )
+    year_id = seed.year.id
+    submitted_id = submitted_teacher.id
+    monday_id, tuesday_id = monday.id, tuesday.id
     await db_session.commit()
-    submitted_before = await _marks(db_session, org, submitted_teacher.id)
+    submitted_before = await _marks(db_session, org, submitted_id)
     try:
         await _convert(db_session)
-        after = await _load(db_session, seed)
-        flags = await _flags(db_session, org)
         assert await _count(db_session, CONSTRAINT_TABLE) == 0
-        assert flags[first_teacher] is True and flags[submitted_teacher.id] is True
+        await _restore_head(db_session)
+        after = await _load(db_session, seed, org_id=org, year_id=year_id)
+        flags = await _flags(db_session, org)
+        assert flags[first_teacher] is True and flags[submitted_id] is True
         assert await _marks(db_session, org, first_teacher) == sorted(
-            [(monday.id, 1, 2), (tuesday.id, 1, 0)]
+            [(monday_id, 1, 2), (tuesday_id, 1, 0)]
         )
-        assert await _marks(db_session, org, submitted_teacher.id) == submitted_before
-        for teacher_id in (first_teacher, submitted_teacher.id):
+        assert await _marks(db_session, org, submitted_id) == submitted_before
+        for teacher_id in (first_teacher, submitted_id):
             assert (
                 _teacher_periods(after.snapshot.soft_unavailable, teacher_id)
                 == EXPECTED_PREFERRED_SOFT
@@ -455,6 +469,7 @@ async def test_f4_r41_r3_snapshot_parity_for_unavailable_and_specific_room(db_se
     )
     db_session.add(second_room)
     await db_session.flush()
+    assignment_id = (await _load(db_session, seed)).snapshot.assignments[0].assignment_id
     for fields in (
         {"teacher_id": teacher_id, "day_of_week": 3},
         {"teacher_id": teacher_id, "constraint_date": date(2026, 9, 9)},
@@ -470,14 +485,15 @@ async def test_f4_r41_r3_snapshot_parity_for_unavailable_and_specific_room(db_se
         subject_id=seed.subject.id,
         room_id=seed.room.id,
     )
+    year_id = seed.year.id
     await db_session.commit()
-    assignment_id = (await _load(db_session, seed)).snapshot.assignments[0].assignment_id
     try:
         await _convert(db_session)
-        after = await _load(db_session, seed)
+        assert await _count(db_session, CONSTRAINT_TABLE) == 0
+        await _restore_head(db_session)
+        after = await _load(db_session, seed, org_id=org, year_id=year_id)
         assignment_id_after, starts_after, rooms_after = _eligible_summary(after)
         candidate = construct_schedule(after.snapshot, after.periods)
-        assert await _count(db_session, CONSTRAINT_TABLE) == 0
         assert assignment_id_after == assignment_id
         assert starts_after == EXPECTED_SNAPSHOT_STARTS
         assert rooms_after == {frozenset({seed.room.id})}

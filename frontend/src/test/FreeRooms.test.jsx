@@ -320,6 +320,18 @@ describe('FreeRooms', () => {
     expect(screen.getByRole('heading', { level: 2, name: 'Salas livres' })).toBeInTheDocument()
   })
 
+  it('says the day is not published yet and shows no rooms or retry button', async () => {
+    mockApi(() => jsonResponse(200, answer({ state: 'UNPUBLISHED', buildings: [NORTH] })))
+    renderPage()
+
+    expect(await screen.findByRole('heading', {
+      name: 'O horário deste dia ainda não foi publicado.',
+    })).toBeInTheDocument()
+    expect(screen.queryByText('Sala 12')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Tentar novamente' })).not.toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Dia' })).toBeInTheDocument()
+  })
+
   it('says when the school has no schedule yet', async () => {
     mockApi(() => jsonResponse(200, answer({ state: 'NO_SCHEDULE' })))
     renderPage()
