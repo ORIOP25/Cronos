@@ -286,6 +286,23 @@ export const useMoveLesson = () => {
 }
 
 /**
+ * As ofertas de todas as horas vazias de uma semana da turma.
+ */
+export const useWeekOffers = (classId, weekStart, { enabled = true } = {}) => {
+  const apiClient = useApiClient()
+  const orgId = useOrganization().organization?.id
+  return useQuery({
+    queryKey: orgQueryKey('lesson-edits', orgId, 'week-offers', classId, weekStart),
+    queryFn: async () => apiClient.get('/lesson-edits/week-offers', {
+      params: { class_id: classId, week_start: weekStart },
+    }),
+    enabled: Boolean(orgId) && Boolean(classId) && Boolean(weekStart) && Boolean(enabled),
+    staleTime: 0,
+    gcTime: EPHEMERAL_GC_TIME,
+  })
+}
+
+/**
  * As disciplinas com horas por dar para uma hora vazia da turma, e porquê.
  */
 export const useClassOffers = ({ classId, date, startTime, endTime } = {}) => {

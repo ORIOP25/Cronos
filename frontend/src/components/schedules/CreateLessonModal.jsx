@@ -41,6 +41,7 @@ const CreateLessonModal = ({
   startTime,
   endTime,
   onClose,
+  onCreated,
 }) => {
   const [chosenId, setChosenId] = useState(null)
   const [errorMessage, setErrorMessage] = useState('')
@@ -90,6 +91,7 @@ const CreateLessonModal = ({
         room_id: chosen.room_id,
       })
       toast.success(`Aula de ${chosen.subject_name} criada.`)
+      onCreated?.()
       onClose?.()
     } catch (err) {
       setErrorMessage(lessonEditErrorMessage(err, 'Não foi possível criar a aula.'))
