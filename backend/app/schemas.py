@@ -3841,3 +3841,106 @@ class ExportContextRead(BaseModel):
     active_class_count: int
     active_teacher_count: int
     history: list[ExportHistoryRead] = Field(default_factory=list)
+
+
+class EschoolingSettingsRead(BaseModel):
+    enabled: bool
+
+
+class EschoolingSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+class EschoolingMissingCodeRead(BaseModel):
+    entity_type: Literal["class", "subject", "teacher", "room"]
+    entity_id: int | None
+    name: str
+    affected_lessons: int
+    current_code: str | None = None
+
+
+class EschoolingRowRead(BaseModel):
+    class_id: int
+    subject_id: int
+    teacher_id: int
+    room_id: int | None
+    school_date: date
+    start_time: str
+    duration_minutes: int
+    cancelled: bool
+    class_code: str
+    class_name: str
+    grade_level: int | None = None
+    subject_code: str
+    subject_name: str
+    teacher_process_number: str
+    teacher_name: str
+    room_code: str
+    room_name: str
+
+
+class EschoolingManualItemRead(BaseModel):
+    reason: Literal["group", "no_subject"]
+    label_pt: str
+    school_date: date
+    start_time: str
+    end_time: str
+    class_ids: list[int] = Field(default_factory=list)
+    class_names: list[str] = Field(default_factory=list)
+    subject_id: int | None = None
+    subject_name: str | None = None
+    teacher_id: int | None = None
+    teacher_name: str | None = None
+    room_id: int | None = None
+    room_name: str | None = None
+
+
+class EschoolingPassedRead(BaseModel):
+    date_from: date
+    date_to: date
+    created_at: datetime
+    revision_number: int
+    exported_by_name: str | None = None
+
+
+class EschoolingChangeRead(BaseModel):
+    change_type: Literal["SWAPPED", "ROOM_CHANGED", "MOVED", "CREATED", "REMOVED"]
+    label_pt: str
+    before: dict[str, Any] | None = None
+    after: dict[str, Any] | None = None
+
+
+class EschoolingVerifyRead(BaseModel):
+    enabled: bool
+    date_from: date
+    date_to: date
+    file_available: bool = False
+    file_notice: str
+    ready_count: int
+    total_rows: int
+    missing_code_lessons: int
+    missing_codes: list[EschoolingMissingCodeRead] = Field(default_factory=list)
+    manual_items: list[EschoolingManualItemRead] = Field(default_factory=list)
+    rows: list[EschoolingRowRead] = Field(default_factory=list)
+    can_mark_passed: bool
+    last_passed: EschoolingPassedRead | None = None
+    changes: list[EschoolingChangeRead] = Field(default_factory=list)
+    change_hours: int = 0
+
+
+class EschoolingMarkPassedRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    date_from: date
+    date_to: date
+
+
+class EschoolingMarkPassedRead(BaseModel):
+    date_from: date
+    date_to: date
+    revision_number: int
+    sha256: str
+    file_name: str
+    created_at: datetime
