@@ -2980,6 +2980,7 @@ async def _load_baseline(
             school_rules=school_rules,
         )
         keep_for_changes = partial(keep, reasons=published_reasons)
+        evicted: frozenset[int] = frozenset()
         if swaps:
             # Before the release: the lessons of the old date move instead of leaving.
             planned = draft(
@@ -3007,9 +3008,6 @@ async def _load_baseline(
             evicted = _evicted_by_swaps(
                 published, staying, keep, unavailable, rule_unavailable, swaps
             )
-            if published_reasons is not None:
-                for lesson_id in evicted:
-                    published_reasons[lesson_id] = DAY_SWAP
             opened_gaps = swap_gaps(
                 planned,
                 published,
@@ -3023,6 +3021,10 @@ async def _load_baseline(
             )
         if only is None:
             baseline = keep_for_changes(baseline)
+            # Lessons evicted solely by a swap's weekday marks must keep DAY_SWAP.
+            if published_reasons is not None:
+                for lesson_id in evicted:
+                    published_reasons[lesson_id] = DAY_SWAP
             # ponytail: a lesson that a day swap moves here still refuses the generation.
             beyond_plan = _lessons_beyond_plan(
                 [row for row in baseline if row.lesson_id not in relocated_from],
