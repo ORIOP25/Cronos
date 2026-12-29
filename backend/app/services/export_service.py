@@ -19,6 +19,7 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models, schemas
+from app.api.deps import flush_and_commit_for_export, resume_tenant_context
 from app.core.exceptions import AppError
 from app.exports import (
     HolidayEntry,
@@ -637,21 +638,27 @@ async def export_pdf(
     payload: schemas.ExportPdfRequest,
 ) -> ExportFile:
     _validate_dates(payload.date_from, payload.date_to)
-    if payload.class_id is not None:
-        await _require_class(db, organization_id, payload.class_id)
-    if payload.teacher_id is not None:
-        await _require_teacher(db, organization_id, payload.teacher_id)
+    # Release the auth read transaction before waiting up to 20s on EXPORT_LOCK
+    # so queued exports never sit idle-in-transaction holding a DB lock.
+    await flush_and_commit_for_export(db)
 
     acquired = await asyncio.to_thread(_acquire_export_lock)
     if not acquired:
         raise _busy_error()
     try:
-        return await _build_and_record_export(
+        await resume_tenant_context(db, organization_id)
+        if payload.class_id is not None:
+            await _require_class(db, organization_id, payload.class_id)
+        if payload.teacher_id is not None:
+            await _require_teacher(db, organization_id, payload.teacher_id)
+        result = await _build_and_record_export(
             db,
             organization_id,
             membership_id=membership_id,
             payload=payload,
         )
+        await flush_and_commit_for_export(db)
+        return result
     finally:
         EXPORT_LOCK.release()
 
@@ -681,10 +688,12 @@ async def _build_and_record_export(
     )
     issued_date = await grid_version_service.school_today(db, organization_id)
     state_input = await db.scalar(
-        select(models.SchedulerSchoolYearState.input_revision).where(
+        select(models.SchedulerSchoolYearState.input_revision)
+        .where(
             models.SchedulerSchoolYearState.organization_id == organization_id,
             models.SchedulerSchoolYearState.school_year_id == year.id,
         )
+        .with_for_update()
     )
     input_revision = int(state_input or 0)
     version_id = version.id if version is not None else None
