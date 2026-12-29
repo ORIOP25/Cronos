@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from time import perf_counter
 
 import pytest
 from joint_lesson_support import link_id
@@ -17,7 +18,7 @@ from manual_edit_support import (
     shown,
     slot,
 )
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from app import models
 from app.scheduler.infrastructure.models import (
@@ -542,3 +543,230 @@ async def test_the_next_generation_completes_a_unit_left_with_a_partial_lesson(
     pieces = [row for lesson in (await school.timetable()).values() for row in lesson[4]]
     assert sum(minutes for _module, _offset, minutes in pieces) == 90
     assert await school.unplaced() == {}
+
+
+async def _add_class(school, name: str) -> models.Class:
+    class_ = models.Class(
+        name=name,
+        size=18,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=school.seed.course.id,
+        organization_id=school.seed.organization.id,
+    )
+    school.db.add(class_)
+    await school.db.flush()
+    return class_
+
+
+async def test_f6_r21_week_offers_match_each_hour_for_five_classes(
+    db_session, async_client, monkeypatch
+):
+    """W02: one answer per class equals the single-hour answer, without closed hours."""
+    from app.api.v1.endpoints import lesson_edits
+
+    midweek = datetime(2026, 11, 11, 9, 30, tzinfo=UTC)
+    monkeypatch.setattr(lesson_edits, "_now", lambda: midweek)
+    school = await seed_school(db_session, "weekfive", modules=(600,))
+    org = school.seed.organization.id
+    class_b, assignment_b, link_b = await second_class(school, minutes=600)
+    class_c = await _add_class(school, "C")
+    class_d = await _add_class(school, "D")
+    class_e = await _add_class(school, "E")
+    group = models.JointLessonGroup(organization_id=org, subject_id=school.seed.subject.id)
+    db_session.add(group)
+    await db_session.flush()
+    link_a = await link_id(db_session, school.seed, school.seed.class_.id)
+    for link in (link_a, link_b.id):
+        await db_session.execute(
+            models.joint_lesson_group_member.insert().values(
+                organization_id=org, group_id=group.id, class_subject_link_id=link
+            )
+        )
+    await db_session.execute(
+        models.joint_lesson_group_module.insert().values(
+            organization_id=org, group_id=group.id, module_id=school.seed.module.id
+        )
+    )
+    large = await school.room("Grande")
+    large.capacity = 60
+    joint = [
+        await school.lesson(1, after(2), 10, assignment=owner, room=large)
+        for owner in (school.seed.assignment, assignment_b)
+    ]
+    for row in joint:
+        row.teaching_unit_key = f"J:{group.id}"
+    complete_b = await school.subject("B Completa", modules=(60,), class_id=class_b.id)
+    busy_c = await school.subject("Ocupada", modules=(240,), class_id=class_c.id)
+    await school.subject("Livre", modules=(240,), class_id=class_c.id)
+    busy_d = await school.subject(
+        "Ocupa", modules=(240,), class_id=class_d.id, teacher_id=busy_c.teacher_id
+    )
+    complete_d = await school.subject("D Completa", modules=(60,), class_id=class_d.id)
+    await school.subject("E", modules=(300,), class_id=class_e.id)
+    await school.lesson(2, after(4), 10, assignment=complete_b)
+    await school.lesson(3, after(4), 9, assignment=busy_d)
+    await school.lesson(4, after(2), 11, assignment=complete_d)
+    holiday = models.SchoolCalendarEvent(
+        organization_id=org,
+        name="Feriado",
+        start_date=after(3),
+        end_date=after(3),
+        event_type=models.CalendarEventType.national_holiday,
+        source=models.CalendarEventSource.manual,
+    )
+    fct = models.SchoolCalendarEvent(
+        organization_id=org,
+        name="FCT",
+        start_date=after(4),
+        end_date=after(4),
+        event_type=models.CalendarEventType.internship_flow,
+        source=models.CalendarEventSource.manual,
+    )
+    db_session.add_all((holiday, fct))
+    await db_session.flush()
+    db_session.add(
+        models.SchoolCalendarEventClass(
+            organization_id=org,
+            calendar_event_id=fct.id,
+            class_id=school.seed.class_.id,
+        )
+    )
+    await db_session.flush()
+    await school.publish()
+    classes = {
+        "A": school.seed.class_.id,
+        "B": class_b.id,
+        "C": class_c.id,
+        "D": class_d.id,
+        "E": class_e.id,
+    }
+    expected = {
+        "A": {(after(2), "11:00"), (after(2), "12:00")},
+        "B": {
+            (after(2), "11:00"),
+            (after(2), "12:00"),
+            (after(4), "09:00"),
+            (after(4), "11:00"),
+            (after(4), "12:00"),
+        },
+        "C": {(after(2), hour) for hour in ("10:00", "11:00", "12:00")}
+        | {(after(4), hour) for hour in ("09:00", "10:00", "11:00", "12:00")},
+        "D": {
+            (after(2), "10:00"),
+            (after(2), "12:00"),
+            (after(4), "10:00"),
+            (after(4), "11:00"),
+            (after(4), "12:00"),
+        },
+    }
+    expected["E"] = expected["C"]
+    answers = {}
+    for name, class_id in classes.items():
+        response = await async_client.get(
+            f"{URL}/week-offers",
+            params={"class_id": class_id, "week_start": MONDAY.isoformat()},
+            headers=school.headers,
+        )
+        assert response.status_code == 200, response.text
+        answers[name] = response.json()
+    for name, class_id in classes.items():
+        slots = answers[name]
+        keys = [
+            (date.fromisoformat(row["date"]), row["start_time"]) for row in slots
+        ]
+        assert keys == sorted(keys)
+        assert set(keys) == expected[name]
+        assert all(set(row) == {"date", "start_time", "end_time", "offers"} for row in slots)
+        for row in slots:
+            single = await async_client.get(
+                f"{URL}/offers",
+                params={
+                    "class_id": class_id,
+                    "date": row["date"],
+                    "start_time": row["start_time"],
+                    "end_time": row["end_time"],
+                },
+                headers=school.headers,
+            )
+            assert single.status_code == 200, single.text
+            assert row["offers"] == single.json()
+            names = [offer["subject_name"] for offer in row["offers"]]
+            if name == "B":
+                assert "B Completa" not in names
+            if name == "D":
+                assert "D Completa" not in names
+    busy_slot = next(
+        row
+        for row in answers["C"]
+        if date.fromisoformat(row["date"]) == after(4) and row["start_time"] == "09:00"
+    )
+    assert {
+        offer["subject_name"]: offer["reasons"] for offer in busy_slot["offers"]
+    } == {"Livre": [], "Ocupada": ["TEACHER_BUSY"]}
+
+
+async def test_f6_r22_week_offers_keep_the_same_query_count_and_are_fast(
+    db_session, runtime_db_session, async_client
+):
+    """W02: 9 or 34 empty hours cost the same queries, and 34 empty hours stay fast."""
+    school = await seed_school(db_session, "weekbudget", modules=(2400,))
+    org = school.seed.organization.id
+    extra_hours = (8, 13, 14)
+    db_session.add_all(
+        models.Timeslot(
+            organization_id=org,
+            day_of_week=day,
+            start_time=time(hour),
+            end_time=time(hour + 1),
+        )
+        for day in range(5)
+        for hour in extra_hours
+    )
+    await school.subject("Segunda", modules=(1200,))
+    await school.subject("Terceira", modules=(1200,))
+    await db_session.flush()
+    hours = (8, 9, 10, 11, 12, 13, 14)
+    nine_week, wide_week = MONDAY, MONDAY + timedelta(days=7)
+    key = 1
+    left = 26
+    for day in range(5):
+        for hour in hours:
+            if left:
+                await school.lesson(key, nine_week + timedelta(days=day), hour)
+                key += 1
+                left -= 1
+    await school.lesson(key, wide_week, 8)
+    await school.publish()
+    engine = runtime_db_session.get_bind()
+    statements: list[str] = []
+
+    def record(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        narrow = await async_client.get(
+            f"{URL}/week-offers",
+            params={"class_id": school.seed.class_.id, "week_start": nine_week.isoformat()},
+            headers=school.headers,
+        )
+        narrow_queries = len(statements)
+        statements.clear()
+        started = perf_counter()
+        wide = await async_client.get(
+            f"{URL}/week-offers",
+            params={"class_id": school.seed.class_.id, "week_start": wide_week.isoformat()},
+            headers=school.headers,
+        )
+        elapsed = perf_counter() - started
+        wide_queries = len(statements)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert narrow.status_code == 200, narrow.text
+    assert wide.status_code == 200, wide.text
+    assert len(narrow.json()) == 9
+    assert len(wide.json()) == 34
+    assert wide_queries == narrow_queries
+    assert elapsed < 2.0
