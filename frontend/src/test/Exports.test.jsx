@@ -350,4 +350,24 @@ describe('Exportar', () => {
     expect(await screen.findByRole('heading', { name: 'Exportar' })).toBeInTheDocument()
     expect(await screen.findByLabelText('Data inicial')).toHaveValue('04/01/2027')
   })
+
+  it('skips context requests and hides stale warnings when a date is cleared or reversed', async () => {
+    apiClient.get.mockResolvedValue({
+      ...BASE_CONTEXT,
+      unpublished_warning: true,
+    })
+    renderWithRouter(<Exports />)
+    expect(await screen.findByText('Estas semanas ainda não estão publicadas')).toBeInTheDocument()
+    apiClient.get.mockClear()
+
+    await userEvent.clear(screen.getByLabelText('Data inicial'))
+    expect(await screen.findByText('Indique a data inicial e a data final.')).toBeInTheDocument()
+    expect(screen.queryByText('Estas semanas ainda não estão publicadas')).not.toBeInTheDocument()
+    expect(apiClient.get).not.toHaveBeenCalled()
+
+    await userEvent.type(screen.getByLabelText('Data inicial'), '15/02/2027')
+    expect(await screen.findByText('A data final tem de ser depois da data inicial.')).toBeInTheDocument()
+    expect(screen.queryByText('Estas semanas ainda não estão publicadas')).not.toBeInTheDocument()
+    expect(apiClient.get).not.toHaveBeenCalled()
+  })
 })

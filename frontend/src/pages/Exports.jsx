@@ -71,10 +71,13 @@ function downloadErrorMessage(error) {
 const Exports = () => {
   const [range, setRange] = useState(null)
   const [downloadError, setDownloadError] = useState('')
-  const reversedRange = Boolean(range?.from && range?.to && range.to < range.from)
+  const localInvalidRange = Boolean(
+    range !== null && (!range.from || !range.to || range.to < range.from),
+  )
   const { data: context, isError, error } = useExportContext(
-    reversedRange ? undefined : range?.from,
-    reversedRange ? undefined : range?.to,
+    localInvalidRange ? undefined : range?.from,
+    localInvalidRange ? undefined : range?.to,
+    { enabled: !localInvalidRange },
   )
   const download = useDownloadExportPdf()
 
@@ -155,9 +158,9 @@ const Exports = () => {
             />
           </div>
         </div>
-        {(context.unpublished_warning || validationError) && (
+        {((context.unpublished_warning && !validationError) || validationError) && (
           <div className="exports-notices">
-            {context.unpublished_warning && (
+            {context.unpublished_warning && !validationError && (
               <FeedbackBanner tone="warning">
                 Estas semanas ainda não estão publicadas
               </FeedbackBanner>
@@ -196,8 +199,6 @@ const Exports = () => {
           >
             Horários dos professores (PDF)
           </CButton>
-        </div>
-        <div className="exports-actions exports-actions--alternative">
           <CButton
             color="secondary"
             variant="outline"
@@ -207,7 +208,9 @@ const Exports = () => {
             Um PDF para cada (ZIP)
           </CButton>
         </div>
-        {isBusy && <p className="exports-status" role="status">A preparar ficheiro…</p>}
+        <p className="exports-status" role="status" aria-live="polite">
+          {isBusy ? 'A preparar ficheiro…' : '\u00A0'}
+        </p>
         {downloadError && (
           <div className="exports-error">
             <FeedbackBanner tone="danger">{downloadError}</FeedbackBanner>
@@ -240,14 +243,14 @@ const Exports = () => {
               <CTableBody>
                 {history.map((row, index) => (
                   <CTableRow key={`${row.created_at}-${row.export_kind}-${row.sha256 ?? index}`}>
-                    <CTableDataCell className="text-nowrap">{formatDateTime(row.created_at)}</CTableDataCell>
-                    <CTableDataCell className="text-nowrap">{kindLabel(row.export_kind)}</CTableDataCell>
-                    <CTableDataCell className="text-nowrap">
+                    <CTableDataCell data-label="Quando" className="text-nowrap">{formatDateTime(row.created_at)}</CTableDataCell>
+                    <CTableDataCell data-label="Tipo" className="text-nowrap">{kindLabel(row.export_kind)}</CTableDataCell>
+                    <CTableDataCell data-label="Datas" className="text-nowrap">
                       {formatDate(row.date_from)} – {formatDate(row.date_to)}
                     </CTableDataCell>
-                    <CTableDataCell>{row.revision_number}</CTableDataCell>
-                    <CTableDataCell>{row.exported_by_name || '—'}</CTableDataCell>
-                    <CTableDataCell className="text-nowrap">{formatFileSize(row.file_size_bytes)}</CTableDataCell>
+                    <CTableDataCell data-label="Revisão">{row.revision_number}</CTableDataCell>
+                    <CTableDataCell data-label="Quem">{row.exported_by_name || '—'}</CTableDataCell>
+                    <CTableDataCell data-label="Tamanho" className="text-nowrap">{formatFileSize(row.file_size_bytes)}</CTableDataCell>
                   </CTableRow>
                 ))}
               </CTableBody>

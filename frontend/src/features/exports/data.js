@@ -43,7 +43,7 @@ async function readDownloadError(response) {
   return error
 }
 
-export function useExportContext(dateFrom, dateTo) {
+export function useExportContext(dateFrom, dateTo, { enabled = true } = {}) {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   const params = {}
@@ -52,7 +52,7 @@ export function useExportContext(dateFrom, dateTo) {
   return useQuery({
     queryKey: orgQueryKey('exports', orgId, 'context', dateFrom || null, dateTo || null),
     queryFn: async () => apiClient.get('/exports/context', { params }),
-    enabled: Boolean(orgId),
+    enabled: Boolean(orgId) && enabled,
     placeholderData: keepPreviousData,
     ...DYNAMIC_OPTS,
   })

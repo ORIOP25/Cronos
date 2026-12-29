@@ -12,8 +12,7 @@
 .exports-summary { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 16px 0 0; color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
 
 .exports-actions { display: flex; flex-wrap: wrap; gap: var(--cronos-space-actions); }
-.exports-actions--alternative { margin-top: var(--cronos-space-actions); }
-.exports-status { margin: 12px 0 0; color: var(--cronos-ink-muted); }
+.exports-status { min-height: 1.5em; margin: 8px 0 0; color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
 .exports-error { margin-top: 12px; }
 
 .exports-table-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; }
@@ -23,4 +22,11 @@
   .exports-dates { grid-template-columns: minmax(0, 1fr); }
   .exports-actions { align-items: stretch; }
   .exports-actions .btn { width: 100%; }
+  .exports-table-scroll { overflow-x: visible; }
+  .exports-table { min-width: 0; display: block; }
+  .exports-table thead { display: none; }
+  .exports-table tbody { display: flex; flex-direction: column; gap: 12px; }
+  .exports-table tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; padding: 12px 0; border-bottom: 1px solid var(--cronos-border); }
+  .exports-table tbody td { display: flex; flex-direction: column; padding: 0; border: 0; white-space: normal !important; }
+  .exports-table tbody td::before { content: attr(data-label); color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
 }
