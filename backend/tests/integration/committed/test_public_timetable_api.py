@@ -116,6 +116,9 @@ async def test_summary_lists_the_school_classes_year_and_grid(async_client, db_s
         "has_schedule": True,
         "classes": [{"id": seed.class_.id, "name": "A"}],
         "timeslots": [{"day_of_week": 1, "start_time": "09:00", "end_time": "10:00"}],
+        # W09: the public summary exposes the publication boundary.
+        "publish_by_periods_enabled": False,
+        "published_until": None,
     }
 
 

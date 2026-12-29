@@ -8,7 +8,7 @@ from app import schemas
 from app.api import deps
 from app.core.exceptions import AppError
 from app.core.ratelimit import limiter
-from app.scheduler.infrastructure import operations
+from app.scheduler.infrastructure import operations, publication
 from app.services import schedule_service
 
 router = APIRouter()
@@ -32,6 +32,20 @@ def _raise_schedule_error(status_code: int, code: str, detail: str) -> None:
 
 WEEK_FILTER_REQUIRED_MSG = "Indique class_id, teacher_id ou room_id para filtrar o horário."
 WEEK_SCHEDULE_RATE_LIMIT = "60/minute;600/hour"
+OPERATIONAL_BLOCK_NOT_FOUND_MESSAGE = "Bloco operacional não encontrado."
+
+
+def _slot_in_visible_period(slot: dict, visible: publication.VisibleUntil) -> bool:
+    value = slot.get("date")
+    if value is None:
+        return False
+    day = value if isinstance(value, date) else date.fromisoformat(str(value))
+    return visible.includes(day)
+
+
+async def _day_is_visible(db: deps.DbSession, organization_id: int, day: date) -> bool:
+    visible = await publication.visible_until(db, organization_id)
+    return visible.includes(day)
 
 
 @router.get(
@@ -127,7 +141,12 @@ async def get_week_schedule(
         )
     except operations.ProposalPreviewNotFound:
         _raise_schedule_error(404, "proposal_not_found", ERR_PROPOSAL_NOT_FOUND)
-    return v1_slots or []
+    slots = v1_slots or []
+    if not is_admin:
+        visible = await publication.visible_until(db, current_user.organization_id)
+        if visible.enabled:
+            slots = [slot for slot in slots if _slot_in_visible_period(slot, visible)]
+    return slots
 
 
 LESSON_LOG_ACCESS_DENIED = "Acesso negado."
@@ -169,6 +188,12 @@ async def upsert_operational_lesson_log(
     block = await operations.active_operational_block(
         db, current_user.organization_id, operational_block_id
     )
+    if not is_admin and not await _day_is_visible(db, current_user.organization_id, block.date):
+        raise operations.OperationsError(
+            "operational_block_not_found",
+            OPERATIONAL_BLOCK_NOT_FOUND_MESSAGE,
+            status_code=404,
+        )
     _authorize_lesson_log_teacher(
         current_user,
         block_teacher_id=block.teacher_id,
@@ -200,6 +225,14 @@ async def upsert_scheduler_v1_lesson_log(
 ):
     is_admin = _require_lesson_log_actor(current_user)
     context = await operations.lesson_context(db, current_user.organization_id, lesson_id)
+    if not is_admin and not await _day_is_visible(
+        db, current_user.organization_id, context.lesson.school_date
+    ):
+        raise operations.OperationsError(
+            "scheduler_lesson_not_found",
+            operations.LESSON_NOT_FOUND_MESSAGE,
+            status_code=404,
+        )
     _authorize_lesson_log_teacher(
         current_user,
         block_teacher_id=context.teacher_id,

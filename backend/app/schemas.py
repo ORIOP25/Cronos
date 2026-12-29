@@ -1898,6 +1898,8 @@ class PublicTimetableRead(BaseModel):
     has_schedule: bool
     classes: list[PublicTimetableClass]
     timeslots: list[PublicTimetableTimeslot]
+    publish_by_periods_enabled: bool = False
+    published_until: date | None = None
 
 
 class PublicWeekSlotRead(BaseModel):
@@ -1949,7 +1951,7 @@ class FreeRoomsRead(BaseModel):
     today: date
     last_day: date
     day: date
-    state: Literal["OPEN", "NO_LESSONS", "NO_SCHEDULE"]
+    state: Literal["OPEN", "NO_LESSONS", "NO_SCHEDULE", "UNPUBLISHED"]
     buildings: list[FreeRoomsBuildingRead]
 
 
@@ -2927,6 +2929,8 @@ class TeacherScheduleHorizonRead(BaseModel):
     week_start_recommended: date
     hard_end_date: date
     active_generation_id: str | None = None
+    publish_by_periods_enabled: bool = False
+    published_until: date | None = None
 
 
 class WeekModuleInfo(BaseModel):

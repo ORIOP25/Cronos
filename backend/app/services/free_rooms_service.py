@@ -19,7 +19,7 @@ from app.core.text import has_nul_byte
 from app.db.tenant import set_async_tenant_context
 from app.scheduler.domain.calendar import INTERNSHIP_FLOW_EVENT_TYPE
 from app.scheduler.domain.free_rooms import closed_hours, free_intervals
-from app.scheduler.infrastructure import operations
+from app.scheduler.infrastructure import operations, publication
 from app.scheduler.infrastructure.group_lessons import read_group_lessons
 from app.scheduler.infrastructure.models import (
     SchedulerLessonLogV1,
@@ -261,6 +261,9 @@ async def day_free_rooms(db: AsyncSession, token: str, day: date | None) -> dict
         return _answer(school_name, today, last_day, requested, "NO_LESSONS")
     if version is None:
         return _answer(school_name, today, last_day, requested, "NO_SCHEDULE")
+    visible = await publication.visible_until(db, organization_id)
+    if visible.enabled and not visible.includes(requested):
+        return _answer(school_name, today, last_day, requested, "UNPUBLISHED")
 
     building_ids = [building.id for building in buildings]
     room_rows = (

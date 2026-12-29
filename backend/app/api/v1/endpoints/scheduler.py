@@ -58,7 +58,7 @@ async def _job_payload(db: AsyncSession, organization_id: int, job_id: int) -> d
 @router.get("/status", response_model=schemas.SchedulerV1StatusRead)
 async def get_scheduler_status(
     db: deps.DbSession,
-    current_user: deps.ActiveActor,
+    current_user: deps.AdminActor,
 ) -> dict:
     """Read the current state, eligibility reasons and pending proposal."""
     return await queries.scheduler_status(db, current_user.organization_id, now_utc=_now())
@@ -221,7 +221,7 @@ async def generate_schedule(
 async def get_generation_job(
     job_id: int,
     db: deps.DbSession,
-    current_user: deps.ActiveActor,
+    current_user: deps.AdminActor,
 ) -> dict:
     """Phase, result and summary of one generation request."""
     return await _job_payload(db, current_user.organization_id, job_id)
@@ -253,7 +253,7 @@ async def cancel_generation_job(
 )
 async def get_current_proposal(
     db: deps.DbSession,
-    current_user: deps.ActiveActor,
+    current_user: deps.AdminActor,
 ) -> dict:
     """Current pending proposal with product metrics and warnings."""
     proposal = await queries.current_proposal(db, current_user.organization_id)
@@ -274,7 +274,7 @@ async def get_current_proposal(
 async def get_proposal_diff(
     proposal_id: int,
     db: deps.DbSession,
-    current_user: deps.ActiveActor,
+    current_user: deps.AdminActor,
 ) -> dict:
     """Physical changes and modular projection updates, separated."""
     diff = await queries.proposal_diff(db, current_user.organization_id, proposal_id)
@@ -376,7 +376,7 @@ async def reject_proposal_endpoint(
 )
 async def list_deadline_authorizations(
     db: deps.DbSession,
-    current_user: deps.ActiveActor,
+    current_user: deps.AdminActor,
 ) -> dict:
     """List classes authorized to be scheduled past preferred_end_date."""
     items = await scheduler_deadline_authorization_service.list_authorizations(
