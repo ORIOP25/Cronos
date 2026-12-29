@@ -340,6 +340,16 @@ async def test_f6_r57_dst_boundary_28_march_lisbon(db_session):
     assert date(2027, 3, 29) not in protected
     assert max(protected) == date(2027, 3, 28)
 
+    # At 23:30 UTC on 2027-03-28, UTC is still 28 March while Europe/Lisbon is 29 March 00:30 WEST.
+    after_midnight_lisbon = await load_snapshot(
+        db_session,
+        seed.organization.id,
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        now_utc=datetime(2027, 3, 28, 23, 30, tzinfo=UTC),
+        school_year_id=seed.year.id,
+    )
+    assert after_midnight_lisbon.snapshot.protected_dates == frozenset()
+
     assert await publication.published_dates(
         db_session,
         seed.organization.id,
