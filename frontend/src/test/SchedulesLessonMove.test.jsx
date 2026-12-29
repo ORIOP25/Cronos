@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   weekGrids: vi.fn(),
   weekRequest: vi.fn(),
+  weekOffers: [],
+  weekOffersRequest: vi.fn(),
+  weekOffersError: false,
+  weekOffersRefetch: vi.fn(),
 }))
 
 vi.mock('../features/scheduling/data', () => ({
@@ -36,6 +40,16 @@ vi.mock('../features/scheduling/data', () => ({
   useUndoLessonEdit: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useLessonEdits: () => ({ data: [], isLoading: false, isError: false, error: null, refetch: vi.fn() }),
   useClassOffers: () => ({ data: [], isLoading: false, isError: false, error: null, refetch: vi.fn() }),
+  useWeekOffers: (...args) => {
+    mocks.weekOffersRequest(...args)
+    return {
+      data: mocks.weekOffersError ? undefined : mocks.weekOffers,
+      isLoading: false,
+      isError: mocks.weekOffersError,
+      error: mocks.weekOffersError ? { message: 'fail' } : null,
+      refetch: mocks.weekOffersRefetch,
+    }
+  },
 }))
 
 vi.mock('../features/readiness/data', () => ({
@@ -77,11 +91,8 @@ vi.mock('../features/operations/data', () => ({
 }))
 
 vi.mock('../components/WeekGrid', () => ({
-  default: ({ onOpenOperationalAction, onCreateLesson }) => (
-    <>
-      <button type="button" onClick={() => onOpenOperationalAction?.(mocks.slot)}>Abrir aula</button>
-      {onCreateLesson ? <button type="button">Criar aula</button> : null}
-    </>
+  default: ({ onOpenOperationalAction }) => (
+    <button type="button" onClick={() => onOpenOperationalAction?.(mocks.slot)}>Abrir aula</button>
   ),
 }))
 
@@ -170,6 +181,10 @@ describe('Schedules move screen', () => {
     mocks.weekGrids.mockReset()
     mocks.weekGrids.mockReturnValue({ data: { days: [], transition_date: null } })
     mocks.weekRequest.mockReset()
+    mocks.weekOffers = []
+    mocks.weekOffersRequest.mockReset()
+    mocks.weekOffersError = false
+    mocks.weekOffersRefetch.mockReset()
   })
 
   it('goes from the modal to the move screen and back with Cancelar', async () => {
@@ -216,6 +231,59 @@ describe('Schedules move screen', () => {
     expect(mocks.weekGrids).toHaveBeenLastCalledWith(expect.any(String), { classId: 5, buildingId: null })
     expect(screen.getByRole('button', { name: 'Criar aula' })).toBeInTheDocument()
     expect(screen.getByText('Mudanças feitas à mão')).toBeInTheDocument()
+  })
+
+  it('only asks for week offers after pressing Criar aula and lets the user leave it', () => {
+    renderWithRouter(<Schedules initialClassId="5" initialWeekStart="2026-09-14" referenceDate={referenceDate} />)
+
+    expect(mocks.weekOffersRequest).toHaveBeenLastCalledWith(5, '2026-09-14', { enabled: false })
+    expect(screen.queryByRole('button', { name: 'Fechar' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Nenhuma hora desta semana aceita uma aula')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula' }))
+
+    expect(mocks.weekOffersRequest).toHaveBeenLastCalledWith(5, '2026-09-14', { enabled: true })
+    expect(screen.getByRole('button', { name: 'Fechar' })).toBeInTheDocument()
+    expect(screen.getByText('Nenhuma hora desta semana aceita uma aula')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar' }))
+
+    expect(mocks.weekOffersRequest).toHaveBeenLastCalledWith(5, '2026-09-14', { enabled: false })
+    expect(screen.getByRole('button', { name: 'Criar aula' })).toBeInTheDocument()
+    expect(screen.queryByText('Nenhuma hora desta semana aceita uma aula')).not.toBeInTheDocument()
+  })
+
+  it('keeps create mode when changing week and leaves it when changing view', () => {
+    renderWithRouter(<Schedules initialClassId="5" initialWeekStart="2026-09-14" referenceDate={referenceDate} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Próxima semana' }))
+
+    expect(mocks.weekOffersRequest).toHaveBeenLastCalledWith(5, '2026-09-21', { enabled: true })
+    expect(screen.getByRole('button', { name: 'Fechar' })).toBeInTheDocument()
+    expect(screen.getByText('Nenhuma hora desta semana aceita uma aula')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Professor' }))
+
+    expect(screen.queryByRole('button', { name: 'Fechar' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Criar aula' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turma' }))
+
+    expect(screen.getByRole('button', { name: 'Criar aula' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Fechar' })).not.toBeInTheDocument()
+  })
+
+  it('reports when the week offers fail instead of claiming the week has no possible hours', () => {
+    mocks.weekOffersError = true
+    renderWithRouter(<Schedules initialClassId="5" initialWeekStart="2026-09-14" referenceDate={referenceDate} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Não foi possível carregar as horas possíveis desta semana.',
+    )
+    expect(screen.queryByText('Nenhuma hora desta semana aceita uma aula')).not.toBeInTheDocument()
   })
 
   it('offers no empty hour before the hours of the class arrive', () => {

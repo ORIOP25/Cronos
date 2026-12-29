@@ -1,10 +1,11 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import StatePanel from './StatePanel'
 import { DAY_LABELS } from '../constants'
 import { addDays, formatDate, formatDateShort, formatWeekday, normalizeTimeLabel } from '../utils/formatUtils'
 import { getSubjectColor } from '../utils/subjectColors'
 import { buildWeekGridModel } from '../utils/weekGridModel'
 import { getLessonLogStatus } from '../utils/presentation'
+import { lowerFirst, reasonLabel } from '../utils/lessonEditLabels'
 
 const OCCURRENCE_CLASSES = {
   GIVEN:       'zen-state-given',
@@ -73,7 +74,43 @@ const isGroupLesson = (slot) => slot?.block_source === 'group'
 
 const dayNumber = (dateStr) => (typeof dateStr === 'string' ? dateStr.slice(8, 10) : '')
 
-const createAriaLabel = (date, time) => `Criar aula, ${formatWeekday(date)} ${dayNumber(date)}, ${time}`
+const MAX_CREATE_SUBJECTS = 2
+const EMPTY_WEEK_OFFERS = []
+
+const createAriaLabel = (date, time, subjects = []) => {
+  const base = `Criar aula, ${formatWeekday(date)} ${dayNumber(date)}, ${time}`
+  return subjects.length ? `${base}, ${subjects.join(', ')}` : base
+}
+const reasonAriaLabel = (date, time) => `Ver motivo, ${formatWeekday(date)} ${dayNumber(date)}, ${time}`
+const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1)
+const hasPossibleOffer = (offer) => (offer?.reasons?.length ?? 0) === 0
+const subjectNamesOf = (offers) => [...new Set(offers.map((offer) => offer.subject_name).filter(Boolean))]
+const subjectSummary = (subjects) => {
+  if (subjects.length <= MAX_CREATE_SUBJECTS) return subjects.join(', ')
+  return `${subjects.slice(0, MAX_CREATE_SUBJECTS).join(', ')} +${subjects.length - MAX_CREATE_SUBJECTS}`
+}
+const impossibleOffersOf = (offers) => offers.filter((offer) => !hasPossibleOffer(offer))
+const impossibleReasonsText = (offers) => offers.map((offer) => {
+  const reasons = (offer.reasons ?? []).map((code) => lowerFirst(reasonLabel(code))).join(', ')
+  return offer.subject_name ? `${offer.subject_name} (${reasons})` : reasons
+}).join(', ')
+
+function buildOfferMap(weekOffers) {
+  const map = new Map()
+  if (!Array.isArray(weekOffers)) return map
+  weekOffers.forEach((slot) => {
+    if (!slot?.date) return
+    const start = normalizeTimeLabel(slot.start_time)
+    if (!start) return
+    map.set(`${slot.date}:${start}`, {
+      date: slot.date,
+      startTime: start,
+      endTime: normalizeTimeLabel(slot.end_time),
+      offers: Array.isArray(slot.offers) ? slot.offers : [],
+    })
+  })
+  return map
+}
 
 function isFutureHour(date, time) {
   if (!date || !time) return false
@@ -285,23 +322,42 @@ const SlotCell = ({
   showBuilding = false,
   createSlot = null,
   onCreateLesson,
+  onSelectReason,
 }) => {
   const hasLessons = Array.isArray(slotEntries) && slotEntries.length > 0
   if (!hasLessons && roleEntries.length === 0) {
-    if (createSlot) {
+    if (createSlot?.kind === 'possible') {
       return (
         <td className="week-grid__cell week-grid__empty week-grid__cell--create">
           <button
             type="button"
             className="week-grid__create"
-            aria-label={createAriaLabel(createSlot.date, createSlot.startTime)}
+            aria-label={createAriaLabel(createSlot.date, createSlot.startTime, createSlot.subjects)}
             onClick={() => onCreateLesson?.({
               date: createSlot.date,
               startTime: createSlot.startTime,
               endTime: createSlot.endTime,
             })}
           >
-            Criar aula
+            <span className="week-grid__create-title">Criar aula</span>
+            {createSlot.subjectLabel ? (
+              <span className="week-grid__create-subjects">{createSlot.subjectLabel}</span>
+            ) : null}
+          </button>
+        </td>
+      )
+    }
+    if (createSlot?.kind === 'impossible') {
+      return (
+        <td className="week-grid__cell week-grid__empty">
+          <button
+            type="button"
+            className="week-grid__reason-trigger"
+            aria-label={reasonAriaLabel(createSlot.date, createSlot.startTime)}
+            aria-pressed={createSlot.selected}
+            onClick={() => onSelectReason?.(createSlot.key)}
+          >
+            Ver motivo
           </button>
         </td>
       )
@@ -565,7 +621,10 @@ const WeekGrid = ({
   rolesLoading = false,
   rolesError = false,
   onCreateLesson,
+  createMode = false,
+  weekOffers = EMPTY_WEEK_OFFERS,
 }) => {
+  const [reasonKey, setReasonKey] = useState(null)
   const {
     slotMap,
     uniqueTimes,
@@ -605,6 +664,12 @@ const WeekGrid = ({
   }, [roleEntries])
 
   const internshipSet = useMemo(() => new Set(internshipDays), [internshipDays])
+  const offerMap = useMemo(() => buildOfferMap(weekOffers), [weekOffers])
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setReasonKey(null)
+  }, [createMode, weekStart])
 
   const transitionInWeek = Boolean(
     gridTransitionDate
@@ -618,7 +683,7 @@ const WeekGrid = ({
   }
 
   // An empty week ahead still offers its hours to new lessons.
-  const canCreateInWeek = Boolean(onCreateLesson) && activeDays.some((day) => (
+  const canCreateInWeek = Boolean(createMode && onCreateLesson) && activeDays.some((day) => (
     uniqueTimes.some((time) => isFutureHour(dayDateMap[day], time))
   ))
   if (!slots.length && !roleEntries.length && !canCreateInWeek) {
@@ -640,12 +705,25 @@ const WeekGrid = ({
     )
   }
 
+  const selectedOfferSlot = createMode && reasonKey ? offerMap.get(reasonKey) : null
+  const selectedImpossibleOffers = selectedOfferSlot
+    ? impossibleOffersOf(selectedOfferSlot.offers)
+    : []
+
   return (
     <section
       className="week-grid-scroll"
       tabIndex="0" // NOSONAR: a scrollable region must be keyboard focusable (WCAG 2.1.1)
       aria-label="Grelha semanal de horários. Use Shift e roda do rato para deslocar horizontalmente."
     >
+      {selectedOfferSlot && selectedImpossibleOffers.length > 0 ? (
+        <div className="week-grid__reason" role="status">
+          <strong>
+            {`${capitalize(formatWeekday(selectedOfferSlot.date))} ${dayNumber(selectedOfferSlot.date)}, ${selectedOfferSlot.startTime} não aceita aula.`}
+          </strong>{' '}
+          <span>{`${impossibleReasonsText(selectedImpossibleOffers)}.`}</span>
+        </div>
+      ) : null}
       {transitionInWeek ? (
         <output className="week-grid__transition-notice d-block">
           Nova grelha em vigor a partir de {formatDate(gridTransitionDate)}
@@ -734,14 +812,42 @@ const WeekGrid = ({
                   const slotEntries = slotMap[`${dayIdx}:${time}`] ?? []
                   const date = dayDateMap[dayIdx] ?? ''
                   const endTime = dayEndTimes[dayIdx]?.[time]
+                  const offerSlot = createMode ? offerMap.get(`${date}:${time}`) : null
+                  const possibleOffers = offerSlot ? offerSlot.offers.filter(hasPossibleOffer) : []
+                  const impossibleOffers = offerSlot ? impossibleOffersOf(offerSlot.offers) : []
+                  const createEndTime = offerSlot?.endTime || endTime
+                  const slotKey = `${date}:${time}`
                   const canCreate = Boolean(
                     onCreateLesson
+                    && createMode
                     && slotEntries.length === 0
                     && date
-                    && endTime
-                    && !internshipSet.has(date)
+                    && createEndTime
+                    && offerSlot
                     && isFutureHour(date, time)
+                    && !internshipSet.has(date)
                   )
+                  let createSlot = null
+                  if (canCreate && possibleOffers.length > 0) {
+                    const subjects = subjectNamesOf(possibleOffers)
+                    createSlot = {
+                      kind: 'possible',
+                      key: slotKey,
+                      date,
+                      startTime: offerSlot.startTime || time,
+                      endTime: createEndTime,
+                      subjects,
+                      subjectLabel: subjectSummary(subjects),
+                    }
+                  } else if (canCreate && impossibleOffers.length > 0) {
+                    createSlot = {
+                      kind: 'impossible',
+                      key: slotKey,
+                      date,
+                      startTime: offerSlot.startTime || time,
+                      selected: reasonKey === slotKey,
+                    }
+                  }
                   return (
                     <SlotCell
                       key={`${dayIdx}:${time}`}
@@ -751,8 +857,9 @@ const WeekGrid = ({
                       onOpenOperationalAction={onOpenOperationalAction}
                       perspective={perspective}
                       showBuilding={showBuilding}
-                      createSlot={canCreate ? { date, startTime: time, endTime } : null}
+                      createSlot={createSlot}
                       onCreateLesson={onCreateLesson}
+                      onSelectReason={(key) => setReasonKey((current) => (current === key ? null : key))}
                     />
                   )
                 })}

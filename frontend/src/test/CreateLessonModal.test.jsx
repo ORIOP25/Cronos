@@ -186,6 +186,27 @@ describe('CreateLessonModal', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it('reports a created lesson to the page before closing', async () => {
+    mocks.create.mockResolvedValueOnce({ edit_id: 9, lesson: createdLesson, notices: [] })
+    const onCreated = vi.fn()
+    const { onClose } = renderModal({ onCreated })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula de Matemática' }))
+
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not report a created lesson when the user cancels', () => {
+    const onCreated = vi.fn()
+    const { onClose } = renderModal({ onCreated })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onCreated).not.toHaveBeenCalled()
+  })
+
   it('shows the reason and loads the offers again when the server refuses', async () => {
     mocks.create.mockRejectedValueOnce({
       response: {
