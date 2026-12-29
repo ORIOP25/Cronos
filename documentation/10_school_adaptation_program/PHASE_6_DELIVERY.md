@@ -5,7 +5,7 @@
 A direção publica as próximas semanas, passa-as para o eSchooling e imprime os horários. No fim desta fase, a escola pode usar o Cronos a sério.
 **Mudanças:** M30–M32, dois restos da fase 5 e um defeito da geração. **Programa:** [README](README.md). **Execução:** [WBS](PHASE_6_DELIVERY_WBS.md).
 
-**Estado:** por aprovar, 29 de dezembro de 2026. **Base:** `main` em `08e37ee0`, última migração `0028_free_rooms_link`.
+**Estado:** aprovada, 29 de dezembro de 2026. **Base:** `main` em `08e37ee0`, última migração `0028_free_rooms_link`.
 
 ## Intended Reader
 

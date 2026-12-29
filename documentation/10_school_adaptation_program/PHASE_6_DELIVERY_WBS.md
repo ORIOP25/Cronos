@@ -5,7 +5,7 @@
 Decompõe [PHASE_6_DELIVERY.md](PHASE_6_DELIVERY.md) em funcionalidades e passos. As decisões `F6-D`, os invariantes `F6-I`, os critérios `C` e os riscos `F6-R01` a `F6-R18` vivem nesse documento.
 Este WBS confirma a passagem da fase 5 e regista as medições que decidiram o desenho. Acrescenta as decisões `W01` a `W25` e os riscos `F6-R19` a `F6-R64`.
 
-**Estado:** por aprovar, 29 de dezembro de 2026. **Base:** `main` em `08e37ee0`, última migração `0028_free_rooms_link`.
+**Estado:** aprovada, 29 de dezembro de 2026. **Base:** `main` em `08e37ee0`, última migração `0028_free_rooms_link`.
 
 ## Intended Reader
 
@@ -13,7 +13,7 @@ O pro que implementa, os agentes light e o revisor.
 
 ## Prerequisites
 
-O sim do responsável às decisões marcadas com **(vê-se)** e à correção de nomes em produção (`W01`). Ler primeiro o documento da fase.
+O responsável aprovou, a 29 de dezembro de 2026, as decisões marcadas com **(vê-se)** e a correção de nomes em produção (`W01`). Ler primeiro o documento da fase.
 
 ## Passagem da fase 5
 
