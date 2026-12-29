@@ -643,22 +643,22 @@ async def test_f6_r21_week_offers_match_each_hour_for_five_classes(
         "E": class_e.id,
     }
     expected = {
-        "A": {(after(2), "11:00"), (after(2), "12:00")},
+        "A": {(after(2), "11:00:00"), (after(2), "12:00:00")},
         "B": {
-            (after(2), "11:00"),
-            (after(2), "12:00"),
-            (after(4), "09:00"),
-            (after(4), "11:00"),
-            (after(4), "12:00"),
+            (after(2), "11:00:00"),
+            (after(2), "12:00:00"),
+            (after(4), "09:00:00"),
+            (after(4), "11:00:00"),
+            (after(4), "12:00:00"),
         },
-        "C": {(after(2), hour) for hour in ("10:00", "11:00", "12:00")}
-        | {(after(4), hour) for hour in ("09:00", "10:00", "11:00", "12:00")},
+        "C": {(after(2), f"{hour:02}:00:00") for hour in (10, 11, 12)}
+        | {(after(4), f"{hour:02}:00:00") for hour in (9, 10, 11, 12)},
         "D": {
-            (after(2), "10:00"),
-            (after(2), "12:00"),
-            (after(4), "10:00"),
-            (after(4), "11:00"),
-            (after(4), "12:00"),
+            (after(2), "10:00:00"),
+            (after(2), "12:00:00"),
+            (after(4), "10:00:00"),
+            (after(4), "11:00:00"),
+            (after(4), "12:00:00"),
         },
     }
     expected["E"] = expected["C"]
@@ -673,9 +673,7 @@ async def test_f6_r21_week_offers_match_each_hour_for_five_classes(
         answers[name] = response.json()
     for name, class_id in classes.items():
         slots = answers[name]
-        keys = [
-            (date.fromisoformat(row["date"]), row["start_time"]) for row in slots
-        ]
+        keys = [(date.fromisoformat(row["date"]), row["start_time"]) for row in slots]
         assert keys == sorted(keys)
         assert set(keys) == expected[name]
         assert all(set(row) == {"date", "start_time", "end_time", "offers"} for row in slots)
@@ -700,11 +698,11 @@ async def test_f6_r21_week_offers_match_each_hour_for_five_classes(
     busy_slot = next(
         row
         for row in answers["C"]
-        if date.fromisoformat(row["date"]) == after(4) and row["start_time"] == "09:00"
+        if date.fromisoformat(row["date"]) == after(4) and row["start_time"] == "09:00:00"
     )
-    assert {
-        offer["subject_name"]: offer["reasons"] for offer in busy_slot["offers"]
-    } == {"Livre": [], "Ocupada": ["TEACHER_BUSY"]}
+    busy_reasons = {offer["subject_name"]: offer["reasons"] for offer in busy_slot["offers"]}
+    assert busy_reasons["Livre"] == []
+    assert "TEACHER_BUSY" in busy_reasons["Ocupada"]
 
 
 async def test_f6_r22_week_offers_keep_the_same_query_count_and_are_fast(

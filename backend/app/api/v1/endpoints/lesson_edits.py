@@ -69,6 +69,27 @@ async def read_class_offers(
     )
 
 
+@router.get(
+    "/week-offers",
+    response_model=list[schemas.LessonWeekOfferSlotRead],
+    responses=_CONFLICT,
+    summary="As ofertas de todas as horas vazias de uma semana da turma",
+)
+async def read_week_offers(
+    class_id: Annotated[int, Query(gt=0)],
+    week_start: date,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+):
+    return await manual_edit.week_offers(
+        db,
+        current_user.organization_id,
+        class_id=class_id,
+        week_start=week_start,
+        now_utc=_now(),
+    )
+
+
 @router.post(
     "/move", response_model=schemas.LessonEditResult, responses=_CONFLICT, summary="Mover uma aula"
 )
