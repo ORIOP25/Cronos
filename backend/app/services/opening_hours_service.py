@@ -355,19 +355,19 @@ def _reversals(
     for entry in entries:
         if entry.origin != origin or entry.reversal_of is not None:
             continue
-        credits = tuple(
+        reversal_credits = tuple(
             ModuleCredit(credit.module_id, -left)
             for credit in entry.credits
             if (left := credit.minutes - reversed_by.get((entry.key, credit.module_id), 0)) > 0
         )
-        if credits:
+        if reversal_credits:
             result.append(
                 ExecutionEntry(
                     origin,
                     revision + len(result),
                     author_id,
                     CORRECTION_REASON,
-                    credits,
+                    reversal_credits,
                     reversal_of=entry.key,
                     recorded_at=now_utc,
                 )

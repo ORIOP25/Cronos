@@ -569,7 +569,7 @@ async def _load_joint_index(
     ).all()
     if not groups:
         return _JointIndex({}, {}, {})
-    group_subjects = {group_id: subject_id for group_id, subject_id in groups}
+    group_subjects = dict(groups)
     group_ids = sorted(group_subjects)
     member_rows = (
         await db.execute(
@@ -630,7 +630,7 @@ async def _load_module_names(db: AsyncSession, organization_id: int) -> dict[int
             )
         )
     ).all()
-    return {module_id: name for module_id, name in rows}
+    return dict(rows)
 
 
 def _class_input(
