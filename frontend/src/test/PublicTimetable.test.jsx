@@ -176,6 +176,51 @@ describe('PublicTimetable', () => {
     expect(screen.queryByText('Volte mais tarde.')).not.toBeInTheDocument()
   })
 
+  it('cuts a partly published week after the published day and notes the rest', async () => {
+    mockApi({
+      summary: [200, { ...SUMMARY, publish_by_periods_enabled: true, published_until: '2027-07-28' }],
+      week: [200, [
+        ...WEEK,
+        {
+          date: '2027-07-29', day_of_week: 3, start_time: '09:00', end_time: '10:00',
+          subject_id: 5, subject_name: 'Química', room_name: 'Sala 5', status: 'SCHEDULED',
+        },
+      ]],
+    })
+    renderPage()
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Turma' }), { target: { value: '7' } })
+
+    expect(await screen.findByText(
+      'Publicado até 28/07/2027. Os dias seguintes ainda não estão publicados.',
+    )).toBeInTheDocument()
+    expect(await screen.findByRole('gridcell', { name: /Português/ })).toBeInTheDocument()
+    expect(screen.queryByRole('gridcell', { name: /Química/ })).not.toBeInTheDocument()
+  })
+
+  it('shows no lessons and the published day for a week after the published day', async () => {
+    mockApi({
+      summary: [200, { ...SUMMARY, publish_by_periods_enabled: true, published_until: '2027-07-25' }],
+    })
+    renderPage()
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Turma' }), { target: { value: '7' } })
+
+    expect(await screen.findByRole('heading', { name: 'Publicado até 25/07/2027' })).toBeInTheDocument()
+    expect(screen.queryByRole('gridcell', { name: /Matemática/ })).not.toBeInTheDocument()
+  })
+
+  it('says the timetable is not published yet when nothing was published', async () => {
+    mockApi({
+      summary: [200, { ...SUMMARY, publish_by_periods_enabled: true, published_until: null }],
+    })
+    renderPage()
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Turma' }), { target: { value: '7' } })
+
+    expect(await screen.findByRole('heading', {
+      name: 'O horário ainda não foi publicado.',
+    })).toBeInTheDocument()
+    expect(screen.queryByRole('gridcell', { name: /Matemática/ })).not.toBeInTheDocument()
+  })
+
   it('omits filler description in the select-a-class prompt', async () => {
     mockApi()
     renderPage()

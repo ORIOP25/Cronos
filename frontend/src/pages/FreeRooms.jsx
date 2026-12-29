@@ -187,6 +187,8 @@ export default function FreeRooms() {
     content = <StatePanel state="empty" title="Neste dia não há aulas." description="Escolha outro dia." />
   } else if (answer.state === 'NO_SCHEDULE') {
     content = <StatePanel state="empty" title="O horário ainda não está disponível." />
+  } else if (answer.state === 'UNPUBLISHED') {
+    content = <StatePanel state="empty" title="O horário deste dia ainda não foi publicado." />
   } else {
     const displayed = answer.buildings.filter((building) => (
       building.rooms.length > 0 && (!selectedBuilding || building.name === selectedBuilding)

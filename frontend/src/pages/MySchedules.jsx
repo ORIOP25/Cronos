@@ -134,7 +134,19 @@ function MySchedules() {
     refetchWeekSchedule,
   ])
 
-  const weekSlots = hasWeekError ? EMPTY_ARRAY : fetchedWeekSlots ?? EMPTY_ARRAY
+  const publicationEnabled = Boolean(horizon?.publish_by_periods_enabled)
+  const publishedUntil = horizon?.published_until ?? null
+  const weekEnd = addDays(weekStart, 6)
+  const weekFullyUnpublished = publicationEnabled
+    && (!publishedUntil || publishedUntil < weekStart)
+  const weekPartiallyPublished = publicationEnabled
+    && Boolean(publishedUntil)
+    && publishedUntil >= weekStart
+    && publishedUntil < weekEnd
+  const fetchedSlots = hasWeekError ? EMPTY_ARRAY : fetchedWeekSlots ?? EMPTY_ARRAY
+  const weekSlots = publicationEnabled
+    ? fetchedSlots.filter((slot) => Boolean(publishedUntil) && Boolean(slot.date) && slot.date <= publishedUntil)
+    : fetchedSlots
   const {
     data: roleWeek,
     isError: rolesLoadError,
@@ -142,7 +154,9 @@ function MySchedules() {
   } = useTeacherRoleWeek(effectiveTeacherId, weekStart, {
     enabled: Boolean(effectiveTeacherId) && Boolean(weekStart),
   })
-  const roleEntries = !rolesLoadError ? roleWeek?.entries ?? EMPTY_ARRAY : EMPTY_ARRAY
+  const roleEntries = weekFullyUnpublished || rolesLoadError
+    ? EMPTY_ARRAY
+    : roleWeek?.entries ?? EMPTY_ARRAY
 
   const { data: timeslots = [] } = useTimeslots()
   const { data: weekGridVersions } = useWeekGridVersions(weekStart)
@@ -214,33 +228,45 @@ function MySchedules() {
     )
   }
 
-  let weekContent = (
-    <WeekGrid
-      slots={weekSlots}
-      isLoading={isLoadingWeek}
-      baseTimeslots={timeslots}
-      weekStart={weekStart}
-      dayGrids={weekGridVersions?.days ?? null}
-      gridTransitionDate={weekGridVersions?.transition_date ?? ''}
-      isOperationalEnabled
-      onOpenOperationalAction={setSelectedSlot}
-      perspective="teacher"
-      showBuilding={buildings.length >= 2}
-      roleEntries={roleEntries}
-      rolesLoading={Boolean(rolesLoading)}
-      rolesError={Boolean(rolesLoadError)}
-      fitViewport
-    />
-  )
-
-  if (!isLoadingWeek && !rolesLoading && !rolesLoadError && weekSlots.length === 0 && roleEntries.length === 0) {
+  let weekContent
+  if (weekFullyUnpublished) {
     weekContent = (
       <StatePanel
         state="empty"
-        compact
-        title="Não existem blocos planeados para a semana selecionada."
+        title={publishedUntil
+          ? `Publicado até ${formatDate(publishedUntil)}`
+          : 'O horário ainda não foi publicado.'}
       />
     )
+  } else {
+    weekContent = (
+      <WeekGrid
+        slots={weekSlots}
+        isLoading={isLoadingWeek}
+        baseTimeslots={timeslots}
+        weekStart={weekStart}
+        dayGrids={weekGridVersions?.days ?? null}
+        gridTransitionDate={weekGridVersions?.transition_date ?? ''}
+        isOperationalEnabled
+        onOpenOperationalAction={setSelectedSlot}
+        perspective="teacher"
+        showBuilding={buildings.length >= 2}
+        roleEntries={roleEntries}
+        rolesLoading={Boolean(rolesLoading)}
+        rolesError={Boolean(rolesLoadError)}
+        fitViewport
+      />
+    )
+
+    if (!isLoadingWeek && !rolesLoading && !rolesLoadError && weekSlots.length === 0 && roleEntries.length === 0) {
+      weekContent = (
+        <StatePanel
+          state="empty"
+          compact
+          title="Não existem blocos planeados para a semana selecionada."
+        />
+      )
+    }
   }
 
   if (hasWeekError) {
@@ -295,6 +321,14 @@ function MySchedules() {
             <div className="mb-3">
               <FeedbackBanner tone="warning">
                 Não foi possível carregar os cargos e reuniões desta semana.
+              </FeedbackBanner>
+            </div>
+          )}
+
+          {weekPartiallyPublished && (
+            <div className="mb-3">
+              <FeedbackBanner tone="info">
+                {`Publicado até ${formatDate(publishedUntil)}. Os dias seguintes ainda não estão publicados.`}
               </FeedbackBanner>
             </div>
           )}
