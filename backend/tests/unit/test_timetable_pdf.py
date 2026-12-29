@@ -42,14 +42,21 @@ def _extract_objects(pdf_bytes: bytes) -> dict[int, bytes]:
 
 
 def _decompress_stream(obj_body: bytes) -> bytes | None:
-    match = _STREAM_RE.search(obj_body)
-    if not match:
+    start = re.search(rb"stream\r?\n", obj_body)
+    if not start:
         return None
-    raw = match.group(1).strip()
+    length_match = re.search(rb"/Length\s+(\d+)\b", obj_body[: start.start()])
+    if length_match:
+        raw = obj_body[start.end() : start.end() + int(length_match.group(1))]
+    else:
+        match = _STREAM_RE.search(obj_body)
+        if not match:
+            return None
+        raw = match.group(1)
     if b"/ASCII85Decode" in obj_body:
         import base64
 
-        raw = base64.a85decode(raw, adobe=True)
+        raw = base64.a85decode(raw.strip(), adobe=True)
     if b"/FlateDecode" in obj_body:
         import zlib
 
@@ -559,13 +566,295 @@ def test_f6_r15_long_subject_name_uses_numbered_legend_and_never_truncates():
     )
     texts = _extract_page_texts(pdf)
     assert "[1]" in texts[0]
-    # Full text must appear intact on page 2 (not truncated with ellipsis)
-    assert "[1]" in texts[1]
-    assert long_name in texts[1].replace("\n", " ") or all(
-        word in texts[1] for word in long_name.split()
-    )
+    assert "Legenda (nomes completos)" in texts[1]
+    legend_section = texts[1].split("Legenda (nomes completos)", 1)[1]
+    assert "[1]" in legend_section
+    assert long_name in " ".join(legend_section.split())
     assert "…" not in texts[0]
     assert "…" not in texts[1]
+
+
+def test_review_faults_overlapping_groups_and_concurrent_merge():
+    monday = date(2027, 1, 4)
+    entity = TimetableEntity(
+        entity_id=1,
+        kind="class",
+        name="10.º A",
+        blocks=(
+            TimetableBlock(
+                school_date=monday,
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+                subject_name="TURNO_A_TIC",
+                teacher_name="Prof. A",
+                class_names=("10.º A",),
+                room_name="Lab 1",
+                kind="group",
+            ),
+            TimetableBlock(
+                school_date=monday,
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+                subject_name="TURNO_B_OFICINA",
+                teacher_name="Prof. B",
+                class_names=("10.º A",),
+                room_name="Lab 2",
+                kind="group",
+            ),
+            # Concurrent merge: A runs 10:00-11:00 and 11:00-12:00 with B at 10:00-11:00
+            TimetableBlock(
+                school_date=monday,
+                start_time=time(10, 0),
+                end_time=time(11, 0),
+                subject_name="MERGE_A",
+                teacher_name="Prof. C",
+                class_names=("10.º A",),
+                room_name="Sala 3",
+            ),
+            TimetableBlock(
+                school_date=monday,
+                start_time=time(10, 0),
+                end_time=time(11, 0),
+                subject_name="OTHER_B",
+                teacher_name="Prof. D",
+                class_names=("10.º A",),
+                room_name="Sala 4",
+            ),
+            TimetableBlock(
+                school_date=monday,
+                start_time=time(11, 0),
+                end_time=time(12, 0),
+                subject_name="MERGE_A",
+                teacher_name="Prof. C",
+                class_names=("10.º A",),
+                room_name="Sala 3",
+            ),
+        ),
+    )
+    pdf = render_timetables_pdf(
+        TimetablePdfRequest(
+            school_name="Escola Exemplo",
+            date_from=monday,
+            date_to=monday + timedelta(days=4),
+            revision=1,
+            issued_date=date(2027, 1, 2),
+            entities=(entity,),
+        )
+    )
+    texts = _extract_page_texts(pdf)
+    page1, page2 = texts[0], texts[1]
+    # Both simultaneous group blocks are rendered side-by-side (different x coordinates);
+    # the narrow half-width lane may put the label into the page-2 legend instead of truncating.
+    assert "TURNO_A_TIC" in page1 or "TURNO_A_TIC" in page2
+    assert "TURNO_B_OFICINA" in page1 or "TURNO_B_OFICINA" in page2
+    assert "Prof. A" in page1
+    assert "Prof. B" in page1
+    # Check simultaneous group blocks sit in distinct side-by-side horizontal lanes
+    raw_rects = _extract_page_rects(pdf, 0)
+    top_band_rects = [
+        (round(x, 1), round(w, 1))
+        for x, y, w, h in raw_rects
+        if abs(y - raw_rects[0][1]) < 1.0 or w < 60.0
+    ]
+    assert len({x for x, _w in top_band_rects}) >= 2
+    assert len(raw_rects) == len(
+        {(round(x, 1), round(y, 1), round(w, 1), round(h, 1)) for x, y, w, h in raw_rects}
+    )
+    # MERGE_A merges across concurrent OTHER_B into one block
+    assert page1.count("MERGE_A") == 1
+
+
+def _extract_page_rects(
+    pdf_bytes: bytes, page_index: int
+) -> list[tuple[float, float, float, float]]:
+    objects = _extract_objects(pdf_bytes)
+    ordered_ids: list[int] = []
+    for body in objects.values():
+        if b"/Type /Pages" in body:
+            kids = re.search(rb"/Kids\s*\[(.*?)\]", body, re.S)
+            if kids:
+                ordered_ids = [int(x) for x in re.findall(rb"(\d+)\s+0\s+R", kids.group(1))]
+                break
+    body = objects[ordered_ids[page_index]]
+    contents_ref = re.search(rb"/Contents\s+(\d+)\s+0\s+R", body)
+    stream = _decompress_stream(objects[int(contents_ref.group(1))]) or b""
+    rects = []
+    for m in re.finditer(rb"([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+re\s+B\b", stream):
+        rects.append(tuple(float(m.group(i)) for i in range(1, 5)))
+    return rects
+
+
+def test_review_faults_legend_no_orphans_and_cancelled_role_meeting():
+    monday = date(2027, 1, 4)
+    grid_times = tuple((time(8 + i, 0), time(9 + i, 0)) for i in range(12))
+    blocks = [
+        TimetableBlock(
+            school_date=monday,
+            start_time=time(8, 0),
+            end_time=time(9, 0),
+            subject_name="Matematica Aplicada a Gestao",
+            teacher_name="Prof. Maria da Conceicao Almeida",
+            class_names=("10.º A",),
+            room_name="Lab 1",
+        ),
+        TimetableBlock(
+            school_date=monday + timedelta(days=5),  # Saturday forces 6 columns (narrower)
+            start_time=time(9, 0),
+            end_time=time(10, 0),
+            subject_name="Oficina",
+            teacher_name="Prof. Rui",
+            class_names=("10.º A",),
+            room_name="Sala 2",
+        ),
+        TimetableBlock(
+            school_date=monday + timedelta(days=1),
+            start_time=time(10, 0),
+            end_time=time(11, 0),
+            subject_name="Conselho Pedagógico",
+            teacher_name="Prof. Rui",
+            kind="meeting",
+            label="Conselho Pedagógico",
+            cancelled=True,
+        ),
+        TimetableBlock(
+            school_date=monday + timedelta(days=2),
+            start_time=time(10, 0),
+            end_time=time(11, 0),
+            subject_name="Direção de Turma",
+            teacher_name="Prof. Rui",
+            kind="role",
+            label="Direção de Turma",
+            cancelled=True,
+        ),
+    ]
+    pdf = render_timetables_pdf(
+        TimetablePdfRequest(
+            school_name="Escola Exemplo",
+            date_from=monday,
+            date_to=monday + timedelta(days=27),
+            revision=1,
+            issued_date=date(2027, 1, 2),
+            grid_times=grid_times,
+            entities=(TimetableEntity(1, "class", "10.º A", tuple(blocks)),),
+        )
+    )
+    texts = _extract_page_texts(pdf)
+    # Every [N] in page 2 legend MUST appear in page 1 (zero orphaned markers)
+    assert "Legenda (nomes completos)" in texts[1]
+    legend_part = texts[1].split("Legenda (nomes completos)", 1)[1]
+    for marker in re.findall(r"\[\d+\]", legend_part):
+        assert marker in texts[0], f"Orphaned legend marker {marker} missing on page 1"
+    # Cancelled meeting & role must explicitly say Sem aula (in cell or its legend entry)
+    assert (texts[0] + "\n" + legend_part).count("Sem aula") >= 2
+    # Class line order: subject before teacher on the lesson entry
+    idx_subj = legend_part.find("Matematica")
+    idx_teacher = legend_part.find("Prof. Maria")
+    assert 0 <= idx_subj < idx_teacher
+
+
+def test_review_faults_mid_week_clipping_and_teacher_page_2():
+    monday = date(2027, 1, 4)
+    entity = TimetableEntity(
+        entity_id=2,
+        kind="teacher",
+        name="Prof. Ana",
+        blocks=(
+            TimetableBlock(
+                school_date=monday,  # outside [Wed, Fri]
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+                subject_name="OUTSIDE_MON",
+                teacher_name="Prof. Ana",
+                class_names=("10.º A",),
+            ),
+            TimetableBlock(
+                school_date=monday + timedelta(days=2),  # Wednesday inside
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+                subject_name="INSIDE_WED",
+                teacher_name="Prof. Ana",
+                class_names=("10.º A",),
+            ),
+            TimetableBlock(
+                school_date=monday + timedelta(days=5),  # Saturday outside
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+                subject_name="OUTSIDE_SAT",
+                teacher_name="Prof. Ana",
+                class_names=("10.º A",),
+            ),
+        ),
+        subjects=(SubjectTeacherEntry("SHOULD_NOT_SHOW", "Prof. Ana"),),
+        class_director_name="DIRECTOR_SHOULD_NOT_SHOW",
+    )
+    pdf = render_timetables_pdf(
+        TimetablePdfRequest(
+            school_name="Escola Exemplo",
+            date_from=date(2027, 1, 6),  # Wed
+            date_to=date(2027, 1, 8),  # Fri
+            revision=1,
+            issued_date=date(2027, 1, 2),
+            holidays=(
+                HolidayEntry("FERIADO_FORA", date(2027, 1, 5), date(2027, 1, 5)),
+                HolidayEntry("FERIADO_DENTRO", date(2027, 1, 7), date(2027, 1, 7)),
+            ),
+            entities=(entity,),
+        )
+    )
+    texts = _extract_page_texts(pdf)
+    assert "INSIDE_WED" in texts[0]
+    assert "OUTSIDE_MON" not in texts[0]
+    assert "OUTSIDE_SAT" not in texts[0]
+    assert "Sáb" not in texts[0]
+    assert "FERIADO_FORA" not in texts[0]
+    assert "FERIADO_FORA" not in texts[1]
+    assert "FERIADO_DENTRO" in texts[0]
+    assert "FERIADO_DENTRO" in texts[1]
+    # Teacher page 2 omits subjects table and directors
+    assert "SHOULD_NOT_SHOW" not in texts[1]
+    assert "DIRECTOR_SHOULD_NOT_SHOW" not in texts[1]
+
+
+def test_review_faults_page_2_wraps_oversized_single_word_token():
+    monday = date(2027, 1, 4)
+    giant_token = "X" * 140
+    giant_holiday = "Feriado_" + "Y" * 140
+    entity = TimetableEntity(
+        entity_id=1,
+        kind="class",
+        name="10.º A",
+        blocks=(
+            TimetableBlock(
+                school_date=monday,
+                start_time=time(9, 0),
+                end_time=time(10, 0),
+                subject_name=giant_token,
+                teacher_name="Prof. Rui",
+                class_names=("10.º A",),
+                room_name="Sala 1",
+            ),
+        ),
+        subjects=(SubjectTeacherEntry(giant_token, "Prof. Rui"),),
+    )
+    pdf = render_timetables_pdf(
+        TimetablePdfRequest(
+            school_name="Escola Exemplo",
+            date_from=monday,
+            date_to=monday + timedelta(days=27),
+            revision=1,
+            issued_date=date(2027, 1, 2),
+            holidays=(
+                HolidayEntry(giant_holiday, monday + timedelta(days=1), monday + timedelta(days=1)),
+            ),
+            entities=(entity,),
+        )
+    )
+    texts = _extract_page_texts(pdf)
+    # Oversized single tokens wider than A4 must be split cleanly on page 2 (subjects, holidays, legend)
+    assert giant_token not in texts[1]
+    assert texts[1].replace("\n", "").count("X") >= 280
+    assert giant_holiday not in texts[1]
+    assert texts[1].replace("\n", "").count("Y") >= 140
 
 
 def test_f6_r12_split_week_marks_unpublished_days():

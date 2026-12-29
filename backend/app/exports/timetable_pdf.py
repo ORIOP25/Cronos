@@ -199,6 +199,11 @@ class _Legend:
         self._index: dict[str, int] = {}
         self.entries: list[tuple[int, str]] = []
 
+    def next_number(self, text: str) -> int:
+        clean = text.strip()
+        existing = self._index.get(clean)
+        return existing if existing is not None else len(self.entries) + 1
+
     def register(self, text: str) -> str:
         clean = text.strip()
         number = self._index.get(clean)
@@ -244,7 +249,6 @@ class _TextMeasurer:
                 current = candidate
                 continue
             if not current:
-                # Single word wider than the cell — never truncate mid-word.
                 return None
             lines.append(current)
             if len(lines) >= max_lines:
@@ -255,6 +259,42 @@ class _TextMeasurer:
         if current:
             lines.append(current)
         return lines if len(lines) <= max_lines else None
+
+    def wrap_always(
+        self, text: str, font_name: str, font_size: float, max_width: float
+    ) -> list[str]:
+        """Wrap *text* into lines within *max_width*, breaking oversized tokens by character."""
+        if not text:
+            return []
+        if max_width <= 0:
+            return [text]
+        lines: list[str] = []
+        current = ""
+        for word in text.split(" "):
+            if not word:
+                continue
+            candidate = word if not current else f"{current} {word}"
+            if self.width(candidate, font_name, font_size) <= max_width:
+                current = candidate
+                continue
+            if current:
+                lines.append(current)
+                current = ""
+            if self.width(word, font_name, font_size) <= max_width:
+                current = word
+                continue
+            chunk = ""
+            for ch in word:
+                trial = f"{chunk}{ch}"
+                if chunk and self.width(trial, font_name, font_size) > max_width:
+                    lines.append(chunk)
+                    chunk = ch
+                else:
+                    chunk = trial
+            current = chunk
+        if current:
+            lines.append(current)
+        return lines
 
 
 # ---------------------------------------------------------------------------
@@ -293,23 +333,16 @@ def _merge_key(block: TimetableBlock) -> tuple:
 
 
 def _merge_consecutive_blocks(blocks: Sequence[TimetableBlock]) -> list[TimetableBlock]:
-    """Join contiguous identical blocks on the same day into one taller block (W15)."""
-    by_day: dict[date, list[TimetableBlock]] = {}
+    """Join contiguous identical blocks on the same day even across concurrent blocks (W15)."""
+    groups: dict[tuple[date, tuple], list[TimetableBlock]] = {}
     for block in blocks:
-        by_day.setdefault(block.school_date, []).append(block)
+        groups.setdefault((block.school_date, _merge_key(block)), []).append(block)
     merged: list[TimetableBlock] = []
-    for day in sorted(by_day):
-        ordered = sorted(
-            by_day[day],
-            key=lambda b: (b.start_time, b.end_time, _merge_key(b)),
-        )
+    for day, key in sorted(groups):
+        ordered = sorted(groups[(day, key)], key=lambda b: (b.start_time, b.end_time))
         current: TimetableBlock | None = None
         for block in ordered:
-            if (
-                current is not None
-                and current.end_time == block.start_time
-                and _merge_key(current) == _merge_key(block)
-            ):
+            if current is not None and current.end_time == block.start_time:
                 current = TimetableBlock(
                     school_date=current.school_date,
                     start_time=current.start_time,
@@ -329,7 +362,45 @@ def _merge_consecutive_blocks(blocks: Sequence[TimetableBlock]) -> list[Timetabl
                 current = block
         if current is not None:
             merged.append(current)
-    return merged
+    return sorted(merged, key=lambda b: (b.school_date, b.start_time, b.end_time, _merge_key(b)))
+
+
+def _assign_overlap_lanes(
+    blocks: Sequence[TimetableBlock],
+) -> list[tuple[TimetableBlock, int, int]]:
+    """Assign ``(block, lane_index, lane_count)`` per overlapping cluster on a single day."""
+    if not blocks:
+        return []
+    ordered = sorted(blocks, key=lambda b: (b.start_time, b.end_time, _merge_key(b)))
+    clusters: list[list[TimetableBlock]] = []
+    cluster_end: time | None = None
+    for block in ordered:
+        if cluster_end is None or block.start_time >= cluster_end:
+            clusters.append([block])
+            cluster_end = block.end_time
+        else:
+            clusters[-1].append(block)
+            if block.end_time > cluster_end:
+                cluster_end = block.end_time
+
+    placed: list[tuple[TimetableBlock, int, int]] = []
+    for cluster in clusters:
+        lane_ends: list[time] = []
+        assignments: list[tuple[TimetableBlock, int]] = []
+        for block in cluster:
+            lane_idx = next(
+                (idx for idx, end in enumerate(lane_ends) if end <= block.start_time),
+                None,
+            )
+            if lane_idx is None:
+                lane_idx = len(lane_ends)
+                lane_ends.append(block.end_time)
+            else:
+                lane_ends[lane_idx] = block.end_time
+            assignments.append((block, lane_idx))
+        num_lanes = len(lane_ends)
+        placed.extend((block, lane_idx, num_lanes) for block, lane_idx in assignments)
+    return placed
 
 
 def _build_time_bands(
@@ -376,8 +447,9 @@ def _compose_block_lines(
         location_parts.append(block.building_name)
     location = " · ".join(location_parts)
 
+    prefix = "Sem aula — " if block.cancelled else ""
     if block.kind in ("role", "protected_role", "meeting"):
-        title = block.label or block.subject_name
+        title = f"{prefix}{block.label or block.subject_name}"
         tag = {
             "protected_role": "Cargo protegido",
             "role": "Cargo",
@@ -385,8 +457,6 @@ def _compose_block_lines(
         }[block.kind]
         meta = f"{tag} · {location}" if location else tag
         return title, meta
-
-    prefix = "Sem aula — " if block.cancelled else ""
     if entity_kind == "teacher":
         classes = ", ".join(block.class_names)
         head_parts = [p for p in (classes, location) if p]
@@ -411,6 +481,7 @@ def _compose_block_lines(
 
 def _draw_page_header(
     c: Canvas,
+    measurer: _TextMeasurer,
     request: TimetablePdfRequest,
     entity: TimetableEntity,
     chunk_start: date,
@@ -421,27 +492,42 @@ def _draw_page_header(
     right = _PAGE_W - _MARGIN_X
     top = _PAGE_H - _MARGIN_TOP
 
+    date_range = f"{_fmt_date(chunk_start)} a {_fmt_date(chunk_end)}"
+    right_top = f"{date_range}  |  Revisão {request.revision}"
+    right_bot = f"Emitido a {_fmt_date(request.issued_date)}  ·  {page_note}"
+    right_w = max(
+        measurer.width(right_top, _FONT_MEDIUM, 7.6),
+        measurer.width(right_bot, _FONT_REGULAR, 7.0),
+    )
+    left_max_w = max(120.0, (right - left) - right_w - 14.0)
+
+    school_lines = measurer.wrap_always(request.school_name, _FONT_MEDIUM, 7.2, left_max_w)
+    kind_label = "Turma" if entity.kind == "class" else "Professor"
+    title_lines = measurer.wrap_always(f"{kind_label}: {entity.name}", _FONT_BOLD, 11.4, left_max_w)
+
     c.setFillColor(_MUTED)
     c.setFont(_FONT_MEDIUM, 7.2)
-    c.drawString(left, top - 8, request.school_name)
+    cur_y = top - 8
+    for line in school_lines[:2]:
+        c.drawString(left, cur_y, line)
+        cur_y -= 8.4
 
     c.setFillColor(_INK)
-    c.setFont(_FONT_BOLD, 12.0)
-    kind_label = "Turma" if entity.kind == "class" else "Professor"
-    c.drawString(left, top - 22, f"{kind_label}: {entity.name}")
+    c.setFont(_FONT_BOLD, 11.4)
+    title_y = cur_y - 3.5
+    for line in title_lines[:2]:
+        c.drawString(left, title_y, line)
+        title_y -= 12.6
 
-    date_range = f"{_fmt_date(chunk_start)} a {_fmt_date(chunk_end)}"
     c.setFillColor(_INK)
     c.setFont(_FONT_MEDIUM, 7.6)
-    c.drawRightString(right, top - 9, f"{date_range}  |  Revisão {request.revision}")
+    c.drawRightString(right, top - 9, right_top)
 
     c.setFillColor(_MUTED)
     c.setFont(_FONT_REGULAR, 7.0)
-    c.drawRightString(
-        right, top - 20, f"Emitido a {_fmt_date(request.issued_date)}  ·  {page_note}"
-    )
+    c.drawRightString(right, top - 20, right_bot)
 
-    divider_y = top - 28
+    divider_y = min(top - 28, title_y + 8.5)
     c.setStrokeColor(_BORDER)
     c.setLineWidth(0.9)
     c.line(left, divider_y, right, divider_y)
@@ -569,10 +655,13 @@ def _draw_block_cell(
                 wrapped_s = [legend.register(secondary)]
         s_lines = wrapped_s
     elif secondary:
-        # Not enough vertical room: move secondary cleanly to legend and show marker if room
-        marker = legend.register(secondary)
-        if measurer.width(f"{p_lines[-1]} {marker}", _FONT_BOLD, primary_size) <= tw:
-            p_lines[-1] = f"{p_lines[-1]} {marker}"
+        # Never register an orphaned legend entry: only append [N] if it fits on the line,
+        # otherwise replace the cell label with a single combined [N] marker.
+        next_marker = f"[{legend.next_number(secondary)}]"
+        if measurer.width(f"{p_lines[-1]} {next_marker}", _FONT_BOLD, primary_size) <= tw:
+            p_lines[-1] = f"{p_lines[-1]} {legend.register(secondary)}"
+        else:
+            p_lines = [legend.register(f"{primary} — {secondary}")]
 
     total_text_h = len(p_lines) * p_lead + len(s_lines) * s_lead
     cur_y = y + (h + total_text_h) / 2.0 - primary_size * 0.85
@@ -667,6 +756,10 @@ def _draw_week_grid(
 
     for col_idx, day in enumerate(day_list):
         col_x = x + _TIME_COL_W + col_idx * day_col_w
+        if day < request.date_from or day > request.date_to:
+            c.setFillColor(_FILL_SOFT)
+            c.rect(col_x + 0.5, body_bottom + 0.5, day_col_w - 1.0, body_h - 1.0, stroke=0, fill=1)
+            continue
         holiday_name = _holiday_name_for_day(holidays, day)
         is_unpublished = request.published_until is not None and day > request.published_until
         is_fct = day in entity.internship_dates
@@ -714,20 +807,22 @@ def _draw_week_grid(
             c.setFillColor(_FILL_SOFT)
             c.rect(col_x + 0.5, body_bottom + 0.5, day_col_w - 1.0, body_h - 1.0, stroke=0, fill=1)
 
-        for block in day_blocks:
+        for block, lane_idx, num_lanes in _assign_overlap_lanes(day_blocks):
             r_start = start_idx.get(block.start_time)
             r_end = end_idx.get(block.end_time)
             if r_start is None or r_end is None or r_end < r_start:
                 continue
             cell_top = header_y - r_start * row_h
             cell_h = (r_end - r_start + 1) * row_h
+            lane_w = day_col_w / num_lanes
+            lane_x = col_x + lane_idx * lane_w
             _draw_block_cell(
                 c,
                 measurer,
                 legend,
-                col_x,
+                lane_x,
                 cell_top - cell_h,
-                day_col_w,
+                lane_w,
                 cell_h,
                 block,
                 entity.kind,
@@ -746,7 +841,9 @@ def _draw_info_page(
     legend: _Legend,
     page_number: int,
 ) -> None:
-    y = _draw_page_header(c, request, entity, chunk_start, chunk_end, "Informação complementar")
+    y = _draw_page_header(
+        c, measurer, request, entity, chunk_start, chunk_end, "Informação complementar"
+    )
     left = _MARGIN_X
     width = _PAGE_W - 2 * _MARGIN_X
     y -= 6
@@ -765,22 +862,31 @@ def _draw_info_page(
     # Directors (class only)
     if entity.kind == "class" and (entity.class_director_name or entity.course_director_name):
         _section_title("Direção")
-        c.setFont(_FONT_REGULAR, 8.2)
+        name_max_w = width - 98
         if entity.class_director_name:
+            d_lines = measurer.wrap_always(
+                entity.class_director_name, _FONT_MEDIUM, 8.2, name_max_w
+            )
+            c.setFont(_FONT_REGULAR, 8.2)
             c.setFillColor(_MUTED)
             c.drawString(left, y - 8, "Diretor de turma:")
             c.setFillColor(_INK)
             c.setFont(_FONT_MEDIUM, 8.2)
-            c.drawString(left + 95, y - 8, entity.class_director_name)
-            y -= 14
+            for li, line in enumerate(d_lines):
+                c.drawString(left + 95, y - 8 - li * 10.2, line)
+            y -= max(14.0, len(d_lines) * 10.2 + 4.0)
         if entity.course_director_name:
+            d_lines = measurer.wrap_always(
+                entity.course_director_name, _FONT_MEDIUM, 8.2, name_max_w
+            )
             c.setFont(_FONT_REGULAR, 8.2)
             c.setFillColor(_MUTED)
             c.drawString(left, y - 8, "Diretor de curso:")
             c.setFillColor(_INK)
             c.setFont(_FONT_MEDIUM, 8.2)
-            c.drawString(left + 95, y - 8, entity.course_director_name)
-            y -= 14
+            for li, line in enumerate(d_lines):
+                c.drawString(left + 95, y - 8 - li * 10.2, line)
+            y -= max(14.0, len(d_lines) * 10.2 + 4.0)
         y -= 8
 
     # Subjects and teachers (class only)
@@ -796,14 +902,10 @@ def _draw_info_page(
         y -= 15
 
         for idx, item in enumerate(entity.subjects):
-            subj_lines = measurer.wrap_upto(item.subject_name, _FONT_REGULAR, 7.8, col1_w - 12, 3)
-            if subj_lines is None:
-                subj_lines = [item.subject_name]
-            teach_lines = measurer.wrap_upto(
-                item.teacher_name, _FONT_REGULAR, 7.8, width - col1_w - 12, 3
+            subj_lines = measurer.wrap_always(item.subject_name, _FONT_REGULAR, 7.8, col1_w - 12)
+            teach_lines = measurer.wrap_always(
+                item.teacher_name, _FONT_REGULAR, 7.8, width - col1_w - 12
             )
-            if teach_lines is None:
-                teach_lines = [item.teacher_name]
             row_lines = max(len(subj_lines), len(teach_lines))
             row_h = max(13.0, row_lines * 9.8 + 4.0)
             if y - row_h < _MARGIN_BOTTOM + 24:
@@ -811,7 +913,13 @@ def _draw_info_page(
                 c.showPage()
                 page_number += 1
                 y = _draw_page_header(
-                    c, request, entity, chunk_start, chunk_end, "Informação complementar (cont.)"
+                    c,
+                    measurer,
+                    request,
+                    entity,
+                    chunk_start,
+                    chunk_end,
+                    "Informação complementar (cont.)",
                 )
                 y -= 6
             if idx % 2 == 1:
@@ -838,13 +946,22 @@ def _draw_info_page(
         c.drawString(left, y - 8, "Sem feriados nem pausas registadas neste período.")
         y -= 16
     else:
+        holiday_name_w = width - 114
         for entry in holidays:
-            if y - 13 < _MARGIN_BOTTOM + 24:
+            name_lines = measurer.wrap_always(entry.name, _FONT_REGULAR, 7.8, holiday_name_w)
+            row_h = max(13.0, len(name_lines) * 9.8 + 3.0)
+            if y - row_h < _MARGIN_BOTTOM + 24:
                 _draw_page_footer(c, entity.name, page_number)
                 c.showPage()
                 page_number += 1
                 y = _draw_page_header(
-                    c, request, entity, chunk_start, chunk_end, "Informação complementar (cont.)"
+                    c,
+                    measurer,
+                    request,
+                    entity,
+                    chunk_start,
+                    chunk_end,
+                    "Informação complementar (cont.)",
                 )
                 y -= 6
             when = (
@@ -856,8 +973,9 @@ def _draw_info_page(
             c.setFont(_FONT_MEDIUM, 7.8)
             c.drawString(left, y - 8, when)
             c.setFont(_FONT_REGULAR, 7.8)
-            c.drawString(left + 110, y - 8, entry.name)
-            y -= 13
+            for li, line in enumerate(name_lines):
+                c.drawString(left + 110, y - 8 - li * 9.8, line)
+            y -= row_h
     y -= 10
 
     # Legend for long names moved out of grid cells
@@ -867,21 +985,31 @@ def _draw_info_page(
             c.showPage()
             page_number += 1
             y = _draw_page_header(
-                c, request, entity, chunk_start, chunk_end, "Informação complementar (cont.)"
+                c,
+                measurer,
+                request,
+                entity,
+                chunk_start,
+                chunk_end,
+                "Informação complementar (cont.)",
             )
             y -= 6
         _section_title("Legenda (nomes completos)")
         for number, full_text in legend.entries:
-            lines = measurer.wrap_upto(full_text, _FONT_REGULAR, 7.8, width - 32, 4)
-            if lines is None:
-                lines = [full_text]
+            lines = measurer.wrap_always(full_text, _FONT_REGULAR, 7.8, width - 32)
             row_h = max(12.0, len(lines) * 9.8 + 2.0)
             if y - row_h < _MARGIN_BOTTOM + 24:
                 _draw_page_footer(c, entity.name, page_number)
                 c.showPage()
                 page_number += 1
                 y = _draw_page_header(
-                    c, request, entity, chunk_start, chunk_end, "Informação complementar (cont.)"
+                    c,
+                    measurer,
+                    request,
+                    entity,
+                    chunk_start,
+                    chunk_end,
+                    "Informação complementar (cont.)",
                 )
                 y -= 6
             c.setFillColor(_INK)
@@ -920,16 +1048,12 @@ def render_timetables_pdf(request: TimetablePdfRequest) -> bytes:
         for chunk in chunks:
             chunk_start = max(request.date_from, chunk[0])
             chunk_end = min(request.date_to, chunk[-1] + timedelta(days=6))
-            chunk_date_min = chunk[0]
-            chunk_date_max = chunk[-1] + timedelta(days=6)
 
-            chunk_blocks = [
-                b for b in merged_blocks if chunk_date_min <= b.school_date <= chunk_date_max
-            ]
+            chunk_blocks = [b for b in merged_blocks if chunk_start <= b.school_date <= chunk_end]
             has_saturday = any(b.school_date.weekday() == 5 for b in chunk_blocks)
             num_days = 6 if has_saturday else 5
             bands = _build_time_bands(request.grid_times, chunk_blocks)
-            holidays = _holidays_for_range(request.holidays, chunk_date_min, chunk_date_max)
+            holidays = _holidays_for_range(request.holidays, chunk_start, chunk_end)
 
             blocks_by_day: dict[date, list[TimetableBlock]] = {}
             for block in chunk_blocks:
@@ -940,7 +1064,7 @@ def render_timetables_pdf(request: TimetablePdfRequest) -> bytes:
             # Page 1: up to 4 stacked weekly grids
             page_number += 1
             body_top = _draw_page_header(
-                c, request, entity, chunk_start, chunk_end, "Horário semanal"
+                c, measurer, request, entity, chunk_start, chunk_end, "Horário semanal"
             )
             avail_h = body_top - (_MARGIN_BOTTOM + _FOOTER_H)
             num_weeks = len(chunk)
