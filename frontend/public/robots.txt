@@ -25,6 +25,7 @@ Disallow: /schedules
 Disallow: /absences
 Disallow: /lesson-approvals
 Disallow: /school-rules
+Disallow: /exports
 Disallow: /my-progress
 Disallow: /my-availability
 Disallow: /foundation
