@@ -20,6 +20,7 @@ from app.scheduler.domain.role_capacity import (
 )
 from app.scheduler.domain.school_rules import SchoolRule
 from app.scheduler.domain.serialization import canonical_json_value, payload_digest
+from app.scheduler.infrastructure import publication
 from app.scheduler.infrastructure.models import SchedulerClassDeadlineAuthorization
 from app.scheduler.infrastructure.rule_translation import load_school_rules
 from app.services import grid_version_service
@@ -173,21 +174,25 @@ class SchedulerFingerprintService:
             self._db, organization_id, school_today
         )
         grid_days = sorted({block.day_of_week for block in resolved_grid.blocks})
+        visible = await publication.visible_until(self._db, organization_id)
+        published_until = visible.published_until if visible.enabled else None
         editable_start_date = first_editable_grid_date(
             school_today,
             school_year.start_date,
             set(grid_days),
             stability_window_days,
+            published_until=published_until,
         )
-        snapshot = canonical_json_value(
-            {
-                "repair_stability_window_days": stability_window_days,
-                "school_timezone": school_year.timezone,
-                "school_today": school_today,
-                "grid_days": grid_days,
-                "editable_start_date": editable_start_date,
-            }
-        )
+        policy_snapshot = {
+            "repair_stability_window_days": stability_window_days,
+            "school_timezone": school_year.timezone,
+            "school_today": school_today,
+            "grid_days": grid_days,
+            "editable_start_date": editable_start_date,
+        }
+        if published_until is not None:
+            policy_snapshot["published_until"] = published_until.isoformat()
+        snapshot = canonical_json_value(policy_snapshot)
         return RepairPolicySnapshot(
             value=payload_digest(snapshot),
             snapshot=snapshot,

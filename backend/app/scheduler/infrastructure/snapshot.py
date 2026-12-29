@@ -114,6 +114,7 @@ from app.scheduler.domain.teaching_units import (
     build_teaching_units,
     map_claim_units,
 )
+from app.scheduler.infrastructure import publication
 from app.scheduler.infrastructure.group_lessons import load_group_lessons
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
@@ -524,13 +525,26 @@ async def load_snapshot(
     # The stability window protects only a schedule that is already published.
     # A first generation has no published lessons to preserve, so it must not
     # lose future days to a window that protects nothing.
-    protected_dates = (
-        _stability_protected_dates(
+    if active_version is not None:
+        protected_dates = _stability_protected_dates(
             year, calendar, school_today, await stability_window(db, organization_id)
         )
-        if active_version is not None
-        else frozenset()
-    )
+        weekdays = {slot.day_of_week for slot in calendar.grid_slots}
+        published_from = max(year.start_date, school_today)
+        pub_dates = (
+            await publication.published_dates(
+                db,
+                organization_id,
+                grid_dates(published_from, year.hard_end_date, weekdays)
+                if published_from <= year.hard_end_date
+                else (),
+            )
+            if weekdays
+            else frozenset()
+        )
+        protected_dates = protected_dates | pub_dates
+    else:
+        protected_dates = frozenset()
     class_ids_by_unit = {unit.unit_id: unit.class_ids for unit in unit_plan.units}
     accounting_classes = {row.id: row.class_id for row in assignments}
     priority_levels = await db.scalar(
