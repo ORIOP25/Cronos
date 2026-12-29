@@ -81,6 +81,9 @@ def test_unexplained_published_changes_reports_missing_proposal_entries():
         )
         == []
     )
+    # DB primary key colliding with another lesson's stable_key must NOT hide an unexplained diff.
+    collision = [{"lesson_id": 101, "stable_key": "999", "kind": "REMOVED"}]
+    assert p6.unexplained_published_changes(collision, explained) == collision
 
 
 def test_check_phase6_limits_flags_slow_operations():

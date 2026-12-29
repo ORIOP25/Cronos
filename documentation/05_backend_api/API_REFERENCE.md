@@ -318,7 +318,7 @@ A school configuration error returns `422` with the snapshot error code.
 | `POST` | `/api/v1/scheduler/publication` | Admin; optimistic concurrency via `expected_published_until` (`409 publication_conflict`) |
 | `PUT` | `/api/v1/scheduler/publication/settings` | Admin; toggles `publish_by_periods_enabled` (default `false`) |
 
-When **Publicar por períodos** is enabled, teacher schedules, roles, public links (`/horario/:token`, `/salas-livres/:token`), and manual edits respect `published_until`. Regeneration protects published dates together with the stability window; `GET /api/v1/scheduler/drafts/current` includes `published_changes` and `deferred_published_debt` directly on the pending proposal so the administrator sees them before approving.
+When **Publicar por períodos** is enabled, teacher schedules, roles, public links (`/horario/:token`, `/salas-livres/:token`), and grid changes (`grid_change_service.py`) respect `published_until`. Regeneration protects published dates together with the stability window; `GET /api/v1/scheduler/drafts/current` includes `published_changes` and `deferred_published_debt` directly on the pending proposal so the administrator sees them before approving.
 
 ### Exports and eSchooling
 
@@ -331,7 +331,7 @@ When **Publicar por períodos** is enabled, teacher schedules, roles, public lin
 | `GET` | `/api/v1/exports/eschooling/verify` | Admin; returns `enabled: false` immediately when off; when on, returns rows, grouped missing codes (with `course_id` / `member_id` for inline editing via existing routes), `manual_items`, `last_passed`, and `changes` since the latest pass per day |
 | `POST` | `/api/v1/exports/eschooling/mark-passed` | Admin; records a compact `ESCHOOLING` snapshot in `schedule_export` (`422 eschooling_missing_codes` if codes are missing, `422 export_no_lessons` if empty) |
 
-Every export returns `X-Export-Revision`, `X-Export-SHA256`, and `X-Export-Unpublished-Warning`, exposed via CORS. Saving a duplicate teacher `process_number` returns `409 process_number_in_use`.
+`POST /api/v1/exports/pdf` returns `X-Export-Revision`, `X-Export-SHA256`, and `X-Export-Unpublished-Warning`, exposed via CORS. Saving a duplicate teacher `process_number` returns `409 process_number_in_use`.
 
 ### Occurrences, lesson approvals, and webhooks
 

@@ -127,7 +127,6 @@ def unexplained_published_changes(
         dict(row)
         for row in diffs
         if str(row.get("stable_key") or row["lesson_id"]) not in explained_ids
-        and str(row["lesson_id"]) not in explained_ids
     ]
 
 
