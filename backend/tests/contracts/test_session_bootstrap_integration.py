@@ -90,6 +90,50 @@ async def test_bootstrap_creates_founder_graph_from_empty_baseline(
     assert await db_session.scalar(select(func.count(models.OrganizationMembership.id))) == 1
 
 
+async def test_bootstrap_names_the_founder_with_the_person_profile_name(
+    db_session,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        SessionBootstrapService,
+        "_verify_provider_membership",
+        AsyncMock(return_value="orgmem_ana"),
+    )
+    monkeypatch.setattr(
+        clerk_sync,
+        "fetch_clerk_organization_profile",
+        AsyncMock(
+            return_value=clerk_sync.ClerkOrganizationProfile(
+                name="Escola Exemplo",
+                created_by="user_ana",
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        clerk_sync,
+        "fetch_clerk_user_profile",
+        AsyncMock(
+            return_value=clerk_sync.ClerkUserProfile(
+                email="ana@example.com",
+                name="Ana Exemplo",
+            )
+        ),
+    )
+
+    result = await SessionBootstrapService(db_session).bootstrap(
+        {"sub": "user_ana", "o": {"id": "org_exemplo", "rol": "org:admin"}}
+    )
+
+    membership = await db_session.scalar(
+        select(models.OrganizationMembership).where(
+            models.OrganizationMembership.id == result.member["id"]
+        )
+    )
+    assert membership is not None
+    assert membership.organization_display_name == "Ana Exemplo"
+    assert result.organization["name"] == "Escola Exemplo"
+
+
 async def test_bootstrap_rejects_a_non_creator_admin_before_founding(
     db_session,
     monkeypatch,
