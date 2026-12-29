@@ -28,9 +28,9 @@ function publishButtonLabel(publication) {
     : 'Publicar'
 }
 
-function TargetCounts({ publication }) {
+function TargetCounts({ publication, withdrawing = false }) {
   const pendingAbsences = publication?.pending_absences_in_period ?? 0
-  const unplacedMinutes = publication?.unplaced_minutes_in_year ?? 0
+  const unplacedMinutes = withdrawing ? 0 : (publication?.unplaced_minutes_in_year ?? 0)
   if (pendingAbsences <= 0 && unplacedMinutes <= 0) return null
   return (
     <ul className="mb-0">
@@ -86,7 +86,12 @@ export default function PublicationBar({ publication, refetchPublication }) {
       setDialog((current) => ({ ...current, dateError: 'Escolha uma data.' }))
       return
     }
-    if (publication.min_withdraw_date && date < publication.min_withdraw_date) {
+    const withdrawing = Boolean(publication.published_until && date < publication.published_until)
+    if (
+      withdrawing
+      && publication.min_withdraw_date
+      && date < publication.min_withdraw_date
+    ) {
       setDialog((current) => ({ ...current, dateError: 'Esta semana já começou.' }))
       return
     }
@@ -193,7 +198,6 @@ export default function PublicationBar({ publication, refetchPublication }) {
                 className="form-control"
                 type="date"
                 value={dialog.date}
-                min={publication.min_withdraw_date ?? undefined}
                 max={publication.max_publish_date ?? undefined}
                 onChange={(event) => setDialog((current) => ({
                   ...current,
@@ -217,11 +221,26 @@ export default function PublicationBar({ publication, refetchPublication }) {
                 <p className="text-body-secondary mb-0" role="status">A contar as faltas e as horas por colocar…</p>
               )}
               {targetQuery.isError && (
-                <FeedbackBanner tone="danger">
+                <FeedbackBanner
+                  tone="danger"
+                  action={(
+                    <CButton
+                      type="button"
+                      color="secondary"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => { void targetQuery.refetch() }}
+                    >
+                      Tentar novamente
+                    </CButton>
+                  )}
+                >
                   {getApiErrorMessage(targetQuery.error, 'Não foi possível contar as faltas e as horas por colocar.')}
                 </FeedbackBanner>
               )}
-              {targetQuery.data && <TargetCounts publication={targetQuery.data} />}
+              {targetQuery.data && (
+                <TargetCounts publication={targetQuery.data} withdrawing={withdrawing} />
+              )}
               {actionError && (
                 <div className="mt-3">
                   <FeedbackBanner tone="danger">{actionError}</FeedbackBanner>

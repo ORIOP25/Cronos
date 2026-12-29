@@ -29,6 +29,7 @@ vi.mock('../components/WeekGrid', () => ({
     roleEntries = [],
     rolesLoading = false,
     rolesError = false,
+    publishedUntil = null,
   }) => (
     <>
       <div
@@ -38,6 +39,7 @@ vi.mock('../components/WeekGrid', () => ({
         data-fit-viewport={String(Boolean(fitViewport))}
         data-roles-loading={String(Boolean(rolesLoading))}
         data-roles-error={String(Boolean(rolesError))}
+        data-published-until={publishedUntil ?? undefined}
       >
         {slots.map((slot) => slot.id).join(',')}
       </div>
@@ -268,6 +270,7 @@ describe('MySchedules query-key failures', () => {
   })
 
   it('shows the published days and notes the rest of a partly published week', () => {
+    state.member = { teacher_id: 7, access_status: 'active', lifecycle_status: 'active', capabilities: ['teacher'] }
     state.publicationEnabled = true
     state.publishedUntil = '2026-05-06'
     state.lessons = [
@@ -278,9 +281,36 @@ describe('MySchedules query-key failures', () => {
 
     expect(screen.getByTestId('week-grid')).toHaveTextContent('week-a')
     expect(screen.getByTestId('week-grid')).not.toHaveTextContent('week-late')
+    expect(screen.getByTestId('week-grid')).toHaveAttribute('data-published-until', '2026-05-06')
     expect(screen.getByText(
       'Publicado até 06/05/2026. Os dias seguintes ainda não estão publicados.',
     )).toBeInTheDocument()
+  })
+
+  it('shows every lesson and role to a member who is direction and teacher before publication', () => {
+    state.member = {
+      teacher_id: 7,
+      access_status: 'active',
+      lifecycle_status: 'active',
+      capabilities: ['admin', 'teacher'],
+    }
+    state.publicationEnabled = true
+    state.publishedUntil = '2026-05-03'
+    state.roleEntries = [
+      { kind: 'meeting', meeting_id: 3, title: 'Conselho de turma', date: '2026-05-07', day_of_week: 3, start_time: '10:00', end_time: '11:00', week: 1 },
+    ]
+    state.lessons = [
+      { id: 'week-a', date: '2026-05-04', timeslot: { day_of_week: 0, start_time: '09:00', end_time: '10:00' } },
+      { id: 'week-late', date: '2026-05-08', timeslot: { day_of_week: 4, start_time: '09:00', end_time: '10:00' } },
+    ]
+    renderMySchedules()
+
+    const grid = screen.getByTestId('week-grid')
+    expect(grid).toHaveTextContent('week-a')
+    expect(grid).toHaveTextContent('week-late')
+    expect(grid).not.toHaveAttribute('data-published-until')
+    expect(screen.getByTestId('role-entries')).toHaveTextContent('Reunião Conselho de turma')
+    expect(screen.queryByText(/Publicado até/)).not.toBeInTheDocument()
   })
 
   it('uses StatePanel for horizon loading and empty week states', () => {

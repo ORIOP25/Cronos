@@ -60,6 +60,14 @@ describe('SchoolConfig publication option', () => {
     })
   })
 
+  it('shows the tab title once above the switch and gives the section its own heading', async () => {
+    openTab()
+
+    await screen.findByRole('checkbox', { name: SWITCH })
+    expect(screen.getAllByRole('heading', { name: SWITCH })).toHaveLength(1)
+    expect(screen.getByRole('heading', { name: 'Visibilidade do horário' })).toBeInTheDocument()
+  })
+
   it('shows the switch off and explains what the option does', async () => {
     openTab()
 

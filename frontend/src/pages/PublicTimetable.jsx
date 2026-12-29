@@ -135,6 +135,7 @@ function ClassWeek({
         isLoading={weekQuery.isLoading}
         baseTimeslots={gridTimeslots}
         weekStart={weekStart}
+        publishedUntil={publishByPeriodsEnabled ? publishedUntil : null}
         emptyTitle={isWide ? 'Sem aulas nesta semana' : 'Sem aulas neste dia'}
         emptyDescription={isWide ? 'Escolha outra semana para consultar o horário.' : 'Escolha outro dia ou outra semana.'}
       />

@@ -18,6 +18,7 @@ import { useTeacherRoleWeek } from '../features/roles/data'
 import { getCurrentWeekMonday, addDays, formatWeekRange, formatDate, toWeekMonday, isAfterDate } from '../utils/formatUtils'
 import { lessonSwitchesOf } from '../features/operations/lessonApprovals'
 import { getApiErrorPresentation } from '../utils/apiErrors'
+import { hasMemberCapability } from '../roleAccess'
 import FailureState from '../components/FailureState'
 
 const HORIZON_NOT_CONFIGURED_MESSAGE =
@@ -51,6 +52,7 @@ function parseWeekParam(value) {
 
 function MySchedules() {
   const { data: currentMember } = useCurrentMember()
+  const isAdmin = hasMemberCapability(currentMember, 'admin')
   const teacherId = currentMember?.teacher_id
   const [searchParams, setSearchParams] = useSearchParams()
   const selectedWeekStart = parseWeekParam(searchParams.get('week'))
@@ -134,7 +136,7 @@ function MySchedules() {
     refetchWeekSchedule,
   ])
 
-  const publicationEnabled = Boolean(horizon?.publish_by_periods_enabled)
+  const publicationEnabled = Boolean(horizon?.publish_by_periods_enabled) && !isAdmin
   const publishedUntil = horizon?.published_until ?? null
   const weekEnd = addDays(weekStart, 6)
   const weekFullyUnpublished = publicationEnabled
@@ -254,6 +256,7 @@ function MySchedules() {
         roleEntries={roleEntries}
         rolesLoading={Boolean(rolesLoading)}
         rolesError={Boolean(rolesLoadError)}
+        publishedUntil={publicationEnabled ? publishedUntil : null}
         fitViewport
       />
     )

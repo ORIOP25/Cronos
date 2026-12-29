@@ -57,7 +57,7 @@ export default function PublicationSection() {
 
   return (
     <section aria-labelledby="publication-intro">
-      <h2 id="publication-intro" className="h5">{SWITCH_LABEL}</h2>
+      <h2 id="publication-intro" className="h5">Visibilidade do horário</h2>
       <p id="publication-help" className="text-body-secondary">
         Com a opção desligada, todo o ano fica visível como hoje. Ligada, professores, alunos e links públicos veem só até ao último dia publicado.
       </p>

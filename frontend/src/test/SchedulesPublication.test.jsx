@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   status: null,
   publication: null,
   targetPublication: null,
+  targetLoading: false,
+  targetError: null,
+  refetchTarget: vi.fn(),
   publicationRequest: vi.fn(),
   refetchPublication: vi.fn(),
   setPublication: vi.fn(),
@@ -45,7 +48,13 @@ vi.mock('../features/scheduling/data', () => ({
   useSchedulerPublication: (enabled = true, until = null) => {
     mocks.publicationRequest(enabled, until)
     if (until) {
-      return { data: mocks.targetPublication, isLoading: false, isError: false, refetch: vi.fn() }
+      return {
+        data: mocks.targetPublication,
+        isLoading: mocks.targetLoading,
+        isError: Boolean(mocks.targetError),
+        error: mocks.targetError,
+        refetch: mocks.refetchTarget,
+      }
     }
     return {
       data: mocks.publication,
@@ -127,6 +136,9 @@ describe('Schedules publication bar', () => {
       pending_absences_in_period: 3,
       unplaced_minutes_in_year: 720,
     })
+    mocks.targetLoading = false
+    mocks.targetError = null
+    mocks.refetchTarget = vi.fn()
     mocks.setPublication.mockResolvedValue({})
     mocks.setPublicationPending = false
     mocks.refetchPublication.mockResolvedValue({ data: publication({ published_until: '2026-03-22' }) })
@@ -234,6 +246,78 @@ describe('Schedules publication bar', () => {
     expect(within(dialog).getByText('Esta semana já começou.')).toBeInTheDocument()
     expect(mocks.setPublication).not.toHaveBeenCalled()
     expect(within(dialog).getByLabelText('Último dia publicado')).toBeInTheDocument()
+  })
+
+  it('accepts the last day of the year even when the next withdrawal would have started', async () => {
+    mocks.publication = publication({
+      published_until: '2027-06-27',
+      proposed_until: '2027-07-02',
+      min_withdraw_date: '2027-07-04',
+      max_publish_date: '2027-07-02',
+    })
+    mocks.targetPublication = publication({
+      published_until: '2027-06-27',
+      pending_absences_in_period: 0,
+      unplaced_minutes_in_year: 0,
+    })
+    renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Outras datas' }))
+    const dialog = await screen.findByRole('dialog')
+    const input = within(dialog).getByLabelText('Último dia publicado')
+    expect(input).not.toHaveAttribute('min')
+    expect(input).toHaveAttribute('max', '2027-07-02')
+    fireEvent.change(input, { target: { value: '2027-07-02' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Continuar' }))
+
+    expect(within(dialog).queryByText('Esta semana já começou.')).not.toBeInTheDocument()
+    expect(await within(dialog).findByText('Publicar até 02/07/2027')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Publicar' }))
+
+    await waitFor(() => expect(mocks.setPublication).toHaveBeenCalledWith({
+      published_until: '2027-07-02',
+      expected_published_until: '2027-06-27',
+    }))
+  })
+
+  it('leaves out the unplaced hours in the year when withdrawing weeks', async () => {
+    mocks.publication = publication({
+      published_until: '2026-04-05',
+      proposed_until: '2026-05-03',
+    })
+    mocks.targetPublication = publication({
+      published_until: '2026-04-05',
+      pending_absences_in_period: 2,
+      unplaced_minutes_in_year: 720,
+    })
+    renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Outras datas' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(within(dialog).getByLabelText('Último dia publicado'), {
+      target: { value: '2026-03-22' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Continuar' }))
+
+    expect(await within(dialog).findByText('Faltas por decidir nessas semanas: 2')).toBeInTheDocument()
+    expect(within(dialog).queryByText(/Horas por colocar no ano/)).not.toBeInTheDocument()
+  })
+
+  it('offers to try again when the target week counts fail', async () => {
+    mocks.targetError = {
+      response: {
+        status: 503,
+        data: { detail: { code: 'service_unavailable', message: 'Tente novamente dentro de instantes.' } },
+      },
+    }
+    renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Publicar até 05/04/2026' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('button', { name: 'Publicar' })).toBeDisabled()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Tentar novamente' }))
+    expect(mocks.refetchTarget).toHaveBeenCalledTimes(1)
   })
 
   it('withdraws weeks from Outras datas after confirming', async () => {

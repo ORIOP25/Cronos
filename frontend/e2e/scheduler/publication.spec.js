@@ -1,8 +1,10 @@
 import { createClerkClient } from '@clerk/backend'
+import { setupClerkTestingToken } from '@clerk/testing/playwright'
 import { expect, test } from '@playwright/test'
 import {
   allowApiFailure,
   attachRuntimeGuards,
+  CLERK_LEGAL_UNSAFE_METADATA,
   expectRouteReady,
   goTo,
 } from '../utils/clerk-helpers.js'
@@ -13,6 +15,7 @@ import {
 } from '../utils/scheduler-fixtures.js'
 import { cleanupFreshFounder, completeFoundation, createFreshFounder } from '../utils/fresh-founder.js'
 import { publicLinkFor, setPublicLink } from '../utils/public-link.js'
+import { createE2eRunKey, E2E_BASE_URL } from '../utils/e2e-config.js'
 
 const DAY_MS = 86_400_000
 const addDays = (isoDate, days) => (
@@ -38,6 +41,7 @@ test('a direção publica por períodos e os links públicos escondem as semanas
   const client = createClerkClient({ secretKey })
 
   let founder
+  let teacherUserId
   try {
     founder = await createFreshFounder(page, client, 'Publication')
     const today = new Date().toISOString().slice(0, 10)
@@ -45,7 +49,26 @@ test('a direção publica por períodos e os links públicos escondem as semanas
       schoolStartDate: today,
       schoolHardEndDate: addDays(today, 60),
     })
-    await seedMinimalSchedulerInputs(page, founder.email)
+    const teacherEmail = `cronos-pub-teacher-${createE2eRunKey()}+clerk_test@example.com`
+    const teacherUser = await client.users.createUser({
+      emailAddress: [teacherEmail],
+      firstName: 'Cronos',
+      lastName: 'Publication Teacher',
+      skipPasswordRequirement: true,
+      legalAcceptedAt: new Date(),
+      unsafeMetadata: CLERK_LEGAL_UNSAFE_METADATA,
+    })
+    teacherUserId = teacherUser.id
+    const teacherMember = await apiRequest(page, 'POST', '/members', {
+      organization_display_name: 'E2E Publication Teacher',
+      email: teacherEmail,
+      capabilities: ['teacher'],
+      teacher_access_mode: 'platform',
+    })
+    if (!teacherMember.teacher_id) {
+      throw new Error('The publication teacher has no teacher profile.')
+    }
+    await seedMinimalSchedulerInputs(page, teacherEmail)
     await generateAndApproveThroughUi(page)
 
     // Turn the option on in /config.
@@ -86,6 +109,58 @@ test('a direção publica por períodos e os links públicos escondem as semanas
     expect(published.published_until).toBe(initial.proposed_until)
     await expect(confirmDialog).toBeHidden()
     await expect(page.getByText(`Publicado até ${formatDate(published.published_until)}`, { exact: true })).toBeVisible()
+
+    // The teacher sees the published week and the cutoff in /my-schedules.
+    const teacherContext = await browser.newContext()
+    try {
+      const teacherPage = await teacherContext.newPage()
+      attachRuntimeGuards(teacherPage)
+      allowApiFailure(teacherPage, { status: 404, url: '/api/v1/scheduler/drafts/current' })
+      const teacherTicket = await client.signInTokens.createSignInToken({
+        userId: teacherUserId,
+        expiresInSeconds: 300,
+      })
+      const teacherTicketUrl = new URL(teacherTicket.url)
+      teacherTicketUrl.searchParams.set(
+        'redirect_url',
+        new URL('/my-schedules', E2E_BASE_URL).toString(),
+      )
+      await setupClerkTestingToken({ page: teacherPage })
+      await teacherPage.goto(teacherTicketUrl.toString(), { waitUntil: 'domcontentloaded' })
+      await expect(teacherPage).toHaveURL(/\/my-schedules(?:[/?#].*)?$/, { timeout: 30_000 })
+      await teacherPage.waitForFunction(
+        (organizationId) => window.Clerk?.organization?.id === organizationId,
+        founder.organizationId,
+        { timeout: 30_000 },
+      )
+      await expectRouteReady(teacherPage, '/my-schedules')
+      await expect(teacherPage.getByRole('region', { name: 'Horário semanal', exact: true })).toBeVisible()
+
+      const teacherHorizon = await apiRequest(teacherPage, 'GET', '/schedule/me/horizon')
+      expect(teacherHorizon.publish_by_periods_enabled).toBe(true)
+      expect(teacherHorizon.published_until).toBe(published.published_until)
+      const blockedWeekHeading = teacherPage.getByRole('heading', {
+        name: `Publicado até ${formatDate(published.published_until)}`,
+        exact: true,
+      })
+      await expect(blockedWeekHeading).toHaveCount(0)
+
+      const unpublishedWeekStart = addDays(weekStartOf(published.published_until), 7)
+      let visibleWeek = teacherHorizon.week_start_recommended
+      while (visibleWeek < unpublishedWeekStart) {
+        const nextWeek = addDays(visibleWeek, 7)
+        const loadedWeek = teacherPage.waitForResponse((response) => (
+          new URL(response.url()).pathname === '/api/v1/schedule/week'
+          && new URL(response.url()).searchParams.get('week_start') === nextWeek
+        ))
+        await teacherPage.getByRole('button', { name: 'Próxima semana', exact: true }).click()
+        expect((await loadedWeek).status()).toBe(200)
+        visibleWeek = nextWeek
+      }
+      await expect(blockedWeekHeading).toBeVisible()
+    } finally {
+      await teacherContext.close()
+    }
 
     // The classes public link shows the published week and the phrase in a later week.
     await setPublicLink(page, {
@@ -185,6 +260,16 @@ test('a direção publica por períodos e os links públicos escondem as semanas
     expect((await disabling).status()).toBe(200)
     await expect(offToggle).not.toBeChecked()
   } finally {
-    await cleanupFreshFounder(client, founder)
+    try {
+      await cleanupFreshFounder(client, founder)
+    } finally {
+      if (teacherUserId) {
+        try {
+          await client.users.deleteUser(teacherUserId)
+        } catch {
+          // The organization cleanup may already have removed the teacher.
+        }
+      }
+    }
   }
 })

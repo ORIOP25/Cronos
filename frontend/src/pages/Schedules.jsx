@@ -722,6 +722,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
         {...(canCreateLesson ? { onCreateLesson: openCreateLesson } : {})}
         createMode={gridCreateMode}
         weekOffers={gridCreateMode ? weekOfferSlots : NO_WEEK_OFFERS}
+        publishedUntil={showPublicationBar ? (publication?.published_until ?? null) : null}
       />
     )
   }
