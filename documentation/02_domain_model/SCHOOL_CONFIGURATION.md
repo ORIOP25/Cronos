@@ -318,6 +318,13 @@ The **Cargos e reuniões** tab of `/config` holds role types, role settings and 
 
 The class page sets the **Diretor de turma** and the course page the **Diretor de curso**.
 
+## Publicar por períodos e eSchooling
+
+Two school-level switches in `/config` control schedule visibility and eSchooling preparation. Both start off (`false`).
+
+- **Publicar por períodos** (`/config?tab=publication`, `0030_schedule_publication`): when off, the whole approved school year is visible as before. When on, teachers, students, and public links (`/horario/:token`, `/salas-livres/:token`) see only up to the last published day (`published_until`). Regenerating the schedule protects published weeks together with the stability window; any unavoidable change or deferred debt inside the published period is listed openly on the proposal before approval.
+- **Passar horários para o eSchooling** (`/config?tab=eschooling`, `0032_eschooling_option`): when off, the eSchooling area does not appear on **Exportar** (`/exports`). When on, **Exportar** shows the lesson list, grouped missing external codes/process numbers (editable inline through the existing entity routes), items for manual handling (**Tratar à mão**), changes since the last pass, and **Marcar como passado**. The official `.xlsx` file waits for the school template (`A01`).
+
 ## Related Documents
 
 - [Professional Education](PROFESSIONAL_EDUCATION.md)

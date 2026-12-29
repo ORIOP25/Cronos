@@ -821,6 +821,7 @@ async def teachers_role_week(
     *,
     teacher_ids: Collection[int] | None = None,
     max_date: date | None = None,
+    week_slots: list[dict] | None = None,
 ) -> dict[int, schemas.TeacherRoleWeekRead]:
     """Weekly roles of several teachers with a constant number of SQL statements."""
     week_start = week_start - timedelta(days=week_start.weekday())
@@ -908,14 +909,18 @@ async def teachers_role_week(
     if max_date is not None:
         week_meetings = [item for item in week_meetings if item[0].date <= max_date]
     lessons = (
-        await operations.week_schedule(
-            db,
-            organization_id,
-            week_start=week_start,
-            class_id=None,
-            teacher_id=None,
+        week_slots
+        if week_slots is not None
+        else (
+            await operations.week_schedule(
+                db,
+                organization_id,
+                week_start=week_start,
+                class_id=None,
+                teacher_id=None,
+            )
+            or []
         )
-        or []
     )
     if max_date is not None:
         lessons = [

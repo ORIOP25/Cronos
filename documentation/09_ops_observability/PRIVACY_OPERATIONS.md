@@ -23,6 +23,7 @@ This is the minimum operating manual for the Cronos launch. It is not legal advi
 | Successful/compensated member access operation | Redact technical draft data immediately; delete after 30 days. |
 | Failed member access operation | Keep for 30 days; do not delete while support is pending; delete 30 days after resolution. |
 | Scheduler generation job | Keep operational history; no retention redaction or deletion worker. |
+| Schedule export record (`schedule_export`) | Tenant-scoped with forced RLS; stores export metadata, revision, SHA-256 hash, and compact eSchooling snapshot (IDs, dates, times, cancelled flag — no names). Kept with school data until organization erasure. |
 | Tutorial checkpoint | Browser-only, 30-day TTL; no server telemetry. |
 | School data | Keep during service or until the school instructs deletion. |
 | Legal acceptance | Keep for the necessary legal evidence period. |

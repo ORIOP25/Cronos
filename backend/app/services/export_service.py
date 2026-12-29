@@ -711,27 +711,43 @@ async def _build_and_record_export(
             else date_from - timedelta(days=1)
         )
 
-    slots: list[dict] = []
-    role_weeks: list[tuple[date, dict[int, schemas.TeacherRoleWeekRead]]] = []
-    for monday in _mondays(date_from, date_to):
-        week_slots = await operations.week_schedule(
+    mondays = _mondays(date_from, date_to)
+    fetch_start = mondays[0] if mode in ("teachers", "zip") and mondays else date_from
+    fetch_end = (
+        mondays[-1] + timedelta(days=6) if mode in ("teachers", "zip") and mondays else date_to
+    )
+    fetched_slots = (
+        await operations.week_schedule(
             db,
             organization_id,
-            week_start=monday,
+            week_start=fetch_start,
+            date_to=fetch_end,
             class_id=None,
             teacher_id=None,
         )
-        for slot in week_slots or []:
-            day = _slot_date(slot)
-            if day is not None and date_from <= day <= date_to:
-                slots.append(slot)
-        week_roles = await role_service.teachers_role_week(
-            db,
-            organization_id,
-            monday,
-            teacher_ids=None,
-        )
-        role_weeks.append((monday, week_roles))
+        or []
+    )
+    slots: list[dict] = []
+    slots_by_monday: dict[date, list[dict]] = defaultdict(list)
+    for slot in fetched_slots:
+        day = _slot_date(slot)
+        if day is None:
+            continue
+        if mode in ("teachers", "zip"):
+            slots_by_monday[day - timedelta(days=day.weekday())].append(slot)
+        if date_from <= day <= date_to:
+            slots.append(slot)
+    role_weeks: list[tuple[date, dict[int, schemas.TeacherRoleWeekRead]]] = []
+    if mode in ("teachers", "zip"):
+        for monday in mondays:
+            week_roles = await role_service.teachers_role_week(
+                db,
+                organization_id,
+                monday,
+                teacher_ids=None,
+                week_slots=slots_by_monday.get(monday, []),
+            )
+            role_weeks.append((monday, week_roles))
 
     teacher_names = await _load_teacher_names(db, organization_id)
     class_blocks = _class_blocks_by_class(slots)
