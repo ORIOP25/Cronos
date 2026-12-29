@@ -8,6 +8,7 @@ from app.api.v1.endpoints import (
     contact,
     courses,
     dashboard,
+    exports,
     foundation,
     free_rooms,
     health,
@@ -83,6 +84,7 @@ api_router.include_router(progression.router, prefix="/progression", tags=["Prog
 api_router.include_router(schedule.router, prefix="/schedule", tags=["Gerador de Horários"])
 api_router.include_router(lesson_edits.router, prefix="/lesson-edits", tags=["Edição de aulas"])
 api_router.include_router(analytics.router, prefix="/analytics", tags=["Analytics"])
+api_router.include_router(exports.router, prefix="/exports", tags=["Exportações"])
 api_router.include_router(courses.router, prefix="/courses", tags=["courses"])
 api_router.include_router(org_settings.router, prefix="/school", tags=["Configurações da Escola"])
 api_router.include_router(occurrences.router, prefix="/occurrences", tags=["Ocorrências de Aulas"])

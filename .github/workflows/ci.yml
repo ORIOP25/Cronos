@@ -264,7 +264,9 @@ jobs:
         working-directory: backend
         run: |
           set -e
-          ( pip check && pip-audit -r requirements.txt --progress-spinner off ) &
+          # ponytail: temporary owner-approved ignore (29 Dec 2026) until Pillow fixes CVE-2026-137940
+          # (ImageMath TIFF divide overflow; Cronos renders vector PDF text/lines only via reportlab).
+          ( pip check && pip-audit -r requirements.txt --ignore-vuln CVE-2026-137940 --progress-spinner off ) &
           audit_pid=$!
           trap 'kill "$audit_pid" 2>/dev/null || true; wait "$audit_pid" 2>/dev/null || true' EXIT
           ruff format --check .
