@@ -217,6 +217,7 @@ export default function PublicationBar({ publication, refetchPublication }) {
                   ? `As semanas depois de ${formatDate(dialog.date)} deixam de ficar visíveis.`
                   : `Os professores, alunos e links públicos passam a ver o horário até ${formatDate(dialog.date)}.`}
               </p>
+              {!withdrawing && <p>Gerar de novo não altera estas semanas.</p>}
               {targetQuery.isLoading && (
                 <p className="text-body-secondary mb-0" role="status">A contar as faltas e as horas por colocar…</p>
               )}

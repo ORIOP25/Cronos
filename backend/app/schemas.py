@@ -3136,6 +3136,8 @@ class AlertCounts(BaseModel):
     )
     oldest_pending_occurrence_date: date | None = None
     oldest_pending_lesson_date: date | None = None
+    published_until: date | None = None
+    publication_warning: Literal["EXPIRING", "EXPIRED"] | None = None
 
 
 class ResourceCounts(BaseModel):

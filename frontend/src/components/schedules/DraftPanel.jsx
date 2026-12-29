@@ -5,7 +5,7 @@ import { cilBan, cilCheckCircle, cilList, cilWarning } from '@coreui/icons'
 import { useScheduleDiff } from '../../features/scheduling/data'
 import { SCHEDULE_PRIORITY_CRITERIA } from '../../features/schoolConfig/schedulePriorities'
 import { useShowMore } from '../../hooks/useShowMore'
-import { formatDate, formatDateTime, formatDurationMinutes } from '../../utils/formatUtils'
+import { formatDate, formatDateTime, formatDurationMinutes, formatTimeRange } from '../../utils/formatUtils'
 import { SCHEDULE_RULE_CAUSE_LABELS } from '../../utils/terminology'
 import FeedbackBanner from '../FeedbackBanner'
 import ProgressiveDetails from '../ProgressiveDetails'
@@ -415,6 +415,30 @@ const lessonChanges = (diff) => [
   })),
 ]
 
+function publishedPlace(view) {
+  if (!view) return ''
+  const when = [formatDate(view.date), formatTimeRange(view.start, view.end)].filter(Boolean).join(' ')
+  return [when, view.room_name, view.teacher_name].filter(Boolean).join(', ')
+}
+
+function publishedChangeText(row) {
+  const className = row.class_name || (row.class_id ? `Turma ${row.class_id}` : '')
+  const subject = row.group_name || row.subject_name || ''
+  const title = [className, subject].filter(Boolean).join(', ')
+  const before = publishedPlace(row.before) || '—'
+  const after = row.change_type === 'GROUP_ON_CLOSED_DAY'
+    ? 'Mantém-se marcada'
+    : (row.after ? publishedPlace(row.after) : 'Retirada')
+  const reason = row.reason_label ? ` ${row.reason_label}.` : ''
+  return `${title}. Antes: ${before}. Depois: ${after}.${reason}`
+}
+
+function deferredDebtText(row) {
+  const className = row.class_name || `Turma ${row.class_id}`
+  const subject = row.subject_name ? `, ${row.subject_name}` : ''
+  return `${className}${subject}: ${formatDurationMinutes(row.minutes)}. ${row.message}`
+}
+
 function formatPriorityMeasure(key, value) {
   if (value == null) return '—'
   if (key === 'finish_early') return value
@@ -465,6 +489,14 @@ function DraftDiff({ proposalId }) {
   const summaries = useMemo(() => changeSummary(diff), [diff])
   const rows = useMemo(() => lessonChanges(diff), [diff])
   const changesMore = useShowMore(rows.length)
+  const publishedRows = useMemo(
+    () => (diff?.published_changes || []).map(publishedChangeText),
+    [diff],
+  )
+  const deferredDebtRows = useMemo(
+    () => (diff?.deferred_published_debt || []).map(deferredDebtText),
+    [diff],
+  )
 
   return (
     <div className="mt-3">
@@ -485,6 +517,18 @@ function DraftDiff({ proposalId }) {
               </CBadge>
             )}
           </div>
+          <ProposalList
+            testId="proposal-published-changes"
+            title="Aulas publicadas que mudam"
+            rows={publishedRows}
+            moreLabel="Mostrar mais aulas publicadas que mudam"
+          />
+          <ProposalList
+            testId="proposal-deferred-debt"
+            title="Horas em dívida à espera"
+            rows={deferredDebtRows}
+            moreLabel="Mostrar mais horas em dívida à espera"
+          />
           <div className="d-flex flex-column gap-2">
             {rows.slice(0, changesMore.visibleCount).map(row => (
               <div key={row.key} className="small border-top pt-2">

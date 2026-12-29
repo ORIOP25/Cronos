@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, func, or_, select
@@ -151,6 +152,7 @@ def get_dashboard_summary_sync(
 
 
 RANKING_SIZE = 10
+PUBLICATION_WARNING_DAYS = 7
 
 
 async def get_dashboard_insights(
@@ -348,6 +350,23 @@ def _count(model, *criteria):
     return select(func.count(model.id)).where(*criteria).scalar_subquery()
 
 
+def _publication_alert(
+    row: tuple[bool, date | None, date | None] | None, today: date
+) -> tuple[date | None, Literal["EXPIRING", "EXPIRED"] | None]:
+    """The last published day and its warning for the panel (F6-D08, F6-R54, F6-R62)."""
+    if row is None:
+        return None, None
+    enabled, hard_end_date, published_until = row
+    if not enabled or published_until is None:
+        return None, None
+    if hard_end_date is not None and published_until >= hard_end_date:
+        return published_until, None
+    days_left = (published_until - today).days
+    if days_left > PUBLICATION_WARNING_DAYS:
+        return published_until, None
+    return published_until, "EXPIRING" if days_left >= 0 else "EXPIRED"
+
+
 def _get_overview(
     db: Session,
     organization_id: int,
@@ -486,6 +505,32 @@ def _get_overview(
             .scalar_subquery(),
         ).where(models.Organization.id == organization_id)
     ).one()
+    publication_row = db.execute(
+        select(
+            models.OrganizationSettings.publish_by_periods_enabled,
+            models.SchedulerSchoolYear.hard_end_date,
+            models.SchedulerSchoolYearState.published_until,
+        )
+        .select_from(models.OrganizationSettings)
+        .outerjoin(
+            models.SchedulerSchoolYear,
+            and_(
+                models.SchedulerSchoolYear.organization_id
+                == models.OrganizationSettings.organization_id,
+                models.SchedulerSchoolYear.is_active.is_(True),
+            ),
+        )
+        .outerjoin(
+            models.SchedulerSchoolYearState,
+            and_(
+                models.SchedulerSchoolYearState.organization_id
+                == models.SchedulerSchoolYear.organization_id,
+                models.SchedulerSchoolYearState.school_year_id == models.SchedulerSchoolYear.id,
+            ),
+        )
+        .where(models.OrganizationSettings.organization_id == organization_id)
+    ).first()
+    published_until, publication_warning = _publication_alert(publication_row, today)
     return (
         schemas.AlertCounts(
             pending_occurrences_today=row[2],
@@ -496,6 +541,8 @@ def _get_overview(
             pending_occurrences_upcoming=row[13],
             oldest_pending_occurrence_date=row[14],
             oldest_pending_lesson_date=row[15],
+            published_until=published_until,
+            publication_warning=publication_warning,
         ),
         schemas.ResourceCounts(
             teachers_count=row[7],

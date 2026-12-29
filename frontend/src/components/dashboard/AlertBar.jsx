@@ -11,12 +11,27 @@ function ageLabel(isoDate) {
   return days === 1 ? 'a mais antiga tem 1 dia' : `a mais antiga tem ${days} dias`
 }
 
+function publicationItems(alerts) {
+  const warning = alerts?.publication_warning
+  if (warning !== 'EXPIRING' && warning !== 'EXPIRED') return []
+  const lastDay = formatDate(alerts?.published_until)
+  return [{
+    key: 'publication', count: 1, tone: warning === 'EXPIRED' ? 'danger' : 'warning',
+    label: warning === 'EXPIRED'
+      ? `Os professores e os alunos não veem aulas desde ${lastDay}`
+      : `O horário publicado acaba a ${lastDay}`,
+    detail: '',
+    action: 'Publicar', route: '/schedules',
+  }]
+}
+
 function attentionItems(alerts) {
   const occurrences = Number(alerts?.pending_occurrences_total ?? 0)
   const upcoming = Number(alerts?.pending_occurrences_upcoming ?? 0)
   const lessonApprovals = Number(alerts?.pending_lesson_approvals ?? 0)
   const drafts = Number(alerts?.pending_drafts ?? 0)
   return [
+    ...publicationItems(alerts),
     {
       key: 'occurrences', count: occurrences, tone: upcoming > 0 ? 'danger' : 'warning',
       label: occurrences === 1 ? 'falta por decidir' : 'faltas por decidir',
