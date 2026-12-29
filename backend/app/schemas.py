@@ -3418,12 +3418,41 @@ class SchedulerV1GroupChangeRead(BaseModel):
     after: dict | None = None
 
 
+class SchedulerV1PublishedChangeRead(BaseModel):
+    """One published lesson (or group lesson) that the proposal changes (W07)."""
+
+    lesson_id: int | None = None
+    group_id: int | None = None
+    group_name: str | None = None
+    class_id: int | None = None
+    class_ids: list[int] = Field(default_factory=list)
+    subject_id: int | None = None
+    change_type: str
+    reason_code: str
+    reason_label: str
+    before: dict | None = None
+    after: dict | None = None
+
+
+class SchedulerV1DeferredDebtRead(BaseModel):
+    """Debt minutes that only the published days made impossible (W22)."""
+
+    class_id: int
+    class_name: str | None = None
+    subject_id: int | None = None
+    subject_name: str | None = None
+    minutes: int
+    message: str
+
+
 class SchedulerV1ProposalDiffRead(BaseModel):
     is_first_generation: bool
     physical: list[SchedulerV1PhysicalChangeRead] = Field(default_factory=list)
     modular: list[SchedulerV1ModularChangeRead] = Field(default_factory=list)
     groups: list[SchedulerV1GroupChangeRead] = Field(default_factory=list)
     counts: dict = Field(default_factory=dict)
+    published_changes: list[SchedulerV1PublishedChangeRead] = Field(default_factory=list)
+    deferred_published_debt: list[SchedulerV1DeferredDebtRead] = Field(default_factory=list)
 
 
 class SchedulerV1StatusRead(BaseModel):

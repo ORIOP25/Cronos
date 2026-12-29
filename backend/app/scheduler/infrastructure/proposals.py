@@ -27,6 +27,7 @@ from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.domain.diagnostics import unplaced_cause_map
 from app.scheduler.domain.group_slots import with_group_missing
 from app.scheduler.domain.projection import UnplacedModule
+from app.scheduler.domain.published_changes import build_published_changes
 from app.scheduler.domain.rule_primitives import GroupLesson
 from app.scheduler.infrastructure.group_lessons import add_group_lessons, load_group_lessons
 from app.scheduler.infrastructure.models import (
@@ -539,6 +540,9 @@ async def persist_proposal(
         pending.decided_at = now_utc
     storage_metrics = dict(payload.metrics)
     storage_metrics["policy_version"] = policy_version
+    diff_payload = dict(payload.diff)
+    diff_payload["published_changes"] = _published_changes(bundle, candidate, now_utc)
+    diff_payload["deferred_published_debt"] = list(bundle.deferred_published_debt)
     proposal = SchedulerProposalV1(
         organization_id=organization_id,
         school_year_id=state.school_year_id,
@@ -551,7 +555,7 @@ async def persist_proposal(
         input_revision_used=job.input_revision_used or 0,
         planning_revision_used=job.planning_revision_used or 0,
         metrics_json=storage_metrics,
-        diff_json=dict(payload.diff),
+        diff_json=diff_payload,
         created_at=now_utc,
     )
     db.add(proposal)
@@ -645,6 +649,27 @@ def _unit_context(bundle: SnapshotBundle) -> dict:
 def _group_lessons(bundle: SnapshotBundle) -> tuple[GroupLesson, ...]:
     rules = bundle.snapshot.school_rules
     return rules.group_lessons if rules else ()
+
+
+def _published_changes(
+    bundle: SnapshotBundle, candidate: CandidateSchedule, now_utc: datetime
+) -> list[dict]:
+    snapshot = bundle.snapshot
+    rules = snapshot.school_rules
+    return build_published_changes(
+        bundle.published_lessons,
+        candidate.lessons,
+        published_until=bundle.published_until,
+        now_utc=snapshot.now_utc or now_utc,
+        teacher_by_assignment={row.assignment_id: row.teacher_id for row in snapshot.assignments},
+        reasons=bundle.published_release_reasons,
+        class_ids_by_lesson=bundle.published_class_ids,
+        subject_by_lesson=bundle.published_subject_ids,
+        published_groups=bundle.published_groups,
+        final_groups=rules.group_lessons if rules else (),
+        blocked_dates=snapshot.blocked_dates,
+        class_blocked_dates=snapshot.class_blocked_dates,
+    )
 
 
 async def _validate_approval_candidate(
