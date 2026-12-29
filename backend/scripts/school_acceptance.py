@@ -2921,12 +2921,20 @@ async def run_phase_5(config: argparse.Namespace) -> dict[str, Any]:
     return await _run_phase_5(config)
 
 
+async def run_phase_6(config: argparse.Namespace) -> dict[str, Any]:
+    """Run Phase 6 publication protection acceptance checks."""
+    from scripts.school_acceptance_phase6 import run_phase_6 as _run_phase_6
+
+    return await _run_phase_6(config)
+
+
 PHASE_RUNNERS: dict[int, Callable[[argparse.Namespace], Awaitable[dict[str, Any]]]] = {
     1: run_phase_1,
     2: run_phase_2,
     3: run_phase_3,
     4: run_phase_4,
     5: run_phase_5,
+    6: run_phase_6,
 }
 
 

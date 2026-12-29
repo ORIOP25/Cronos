@@ -3,13 +3,13 @@
 There is one date per school year, ``scheduler_school_year_state.published_until``.
 Everything up to that day is visible when the school option is on. The option
 lives in ``organization_settings.publish_by_periods_enabled`` and is off by
-default. This module is the single owner of the rule until the visibility cut
-(step 3b) and the protected dates (step 4a) read it through ``visible_until``
-and ``publication_dates``.
+default. This module is the single owner of the rule: visibility reads
+``visible_until`` and the protected published days read ``published_dates``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import NamedTuple
@@ -165,6 +165,46 @@ async def visible_until(db: AsyncSession, organization_id: int) -> VisibleUntil:
     if row is None or not row[0]:
         return VisibleUntil(enabled=False, published_until=None)
     return VisibleUntil(enabled=True, published_until=row[1])
+
+
+def published_dates_for(visible: VisibleUntil, year_dates: Iterable[date]) -> frozenset[date]:
+    """The grid days of ``year_dates`` up to the published date (W08, F6-R04)."""
+    if not visible.enabled or visible.published_until is None:
+        return frozenset()
+    limit = visible.published_until
+    return frozenset(day for day in year_dates if day <= limit)
+
+
+async def published_dates(
+    db: AsyncSession, organization_id: int, year_dates: Iterable[date]
+) -> frozenset[date]:
+    """The protected published days of one school (W08, W05, F6-R43).
+
+    Empty with the option off, with nothing published, or before an approved
+    schedule exists: a first generation keeps every day of the year.
+    """
+    visible = await visible_until(db, organization_id)
+    if not visible.enabled or visible.published_until is None:
+        return frozenset()
+    active_version = await db.scalar(
+        select(models.SchedulerSchoolYearState.active_schedule_version_id)
+        .join(
+            models.SchedulerSchoolYear,
+            and_(
+                models.SchedulerSchoolYear.organization_id
+                == models.SchedulerSchoolYearState.organization_id,
+                models.SchedulerSchoolYear.id == models.SchedulerSchoolYearState.school_year_id,
+            ),
+        )
+        .where(
+            models.SchedulerSchoolYearState.organization_id == organization_id,
+            models.SchedulerSchoolYear.is_active.is_(True),
+        )
+        .limit(1)
+    )
+    if active_version is None:
+        return frozenset()
+    return published_dates_for(visible, year_dates)
 
 
 async def publication_state(

@@ -61,8 +61,9 @@ from app.scheduler.domain.candidate import (
 )
 from app.scheduler.domain.candidate_validation import concentration_pairs, local_interval
 from app.scheduler.domain.capacity import (
+    debt_after_published_period,
     debt_after_substitutions,
-    is_released_from_window,
+    release_reason_from_window,
     unreservable_debt_assignments,
 )
 from app.scheduler.domain.day_swap import (
@@ -91,6 +92,12 @@ from app.scheduler.domain.projection import (
     ModuleSlice,
     project_module_slices,
 )
+from app.scheduler.domain.published_changes import (
+    DAY_SWAP,
+    DEFERRED_DEBT_MESSAGE,
+    MODULE_RETIRED_OR_SHORTENED,
+    unresolved_lesson_cause,
+)
 from app.scheduler.domain.recovery import RecoveryPolicy
 from app.scheduler.domain.role_capacity import (
     DEFAULT_ROLE_MARGIN_PERCENT,
@@ -114,6 +121,7 @@ from app.scheduler.domain.teaching_units import (
     build_teaching_units,
     map_claim_units,
 )
+from app.scheduler.infrastructure import publication
 from app.scheduler.infrastructure.group_lessons import load_group_lessons
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
@@ -201,6 +209,15 @@ class SnapshotBundle:
     unit_accounting: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
     # The group lessons of the active version, for the diff. Outside the snapshot and digest.
     published_groups: tuple[GroupLesson, ...] = ()
+    # Published lessons that change (W07): the active lessons, their causes and the
+    # publication boundary. Outside the snapshot and digest.
+    published_lessons: tuple[ScheduledLesson, ...] = ()
+    published_until: date | None = None
+    published_release_reasons: Mapping[int, str] = field(default_factory=dict)
+    published_class_ids: Mapping[int, tuple[int, ...]] = field(default_factory=dict)
+    published_subject_ids: Mapping[int, int | None] = field(default_factory=dict)
+    # Debt that only the published days made impossible (W22). Outside the digest.
+    deferred_published_debt: tuple[dict[str, object], ...] = ()
     # Accounting (per-class) assignment id -> class id, and per logical lesson
     # the database row id of each class sibling. Persistence maps every written
     # row back to a real assignment FK and links each sister to its own source.
@@ -337,6 +354,7 @@ async def load_snapshot(
     if scope is not None:
         calendar = _calendar_within(calendar, scope.dates)
     assignments, requirements, executed = await _load_assignments(db, organization_id, year.id)
+    accounting_subjects = {row.id: row.subject_id for row in assignments}
     building_days = () if legacy_buildings else await load_class_building_days(db, organization_id)
     student_groups, group_directory = await _load_student_groups(db, organization_id)
     class_building_ids, room_building = await _load_building_maps(
@@ -524,13 +542,34 @@ async def load_snapshot(
     # The stability window protects only a schedule that is already published.
     # A first generation has no published lessons to preserve, so it must not
     # lose future days to a window that protects nothing.
-    protected_dates = (
-        _stability_protected_dates(
+    stability_dates: frozenset[date] = frozenset()
+    pub_dates: frozenset[date] = frozenset()
+    published_until: date | None = None
+    if active_version is not None:
+        stability_dates = _stability_protected_dates(
             year, calendar, school_today, await stability_window(db, organization_id)
         )
-        if active_version is not None
-        else frozenset()
-    )
+        protected_dates = stability_dates
+        weekdays = {slot.day_of_week for slot in calendar.grid_slots}
+        published_from = max(year.start_date, school_today)
+        pub_dates = (
+            await publication.published_dates(
+                db,
+                organization_id,
+                grid_dates(published_from, year.hard_end_date, weekdays)
+                if published_from <= year.hard_end_date
+                else (),
+            )
+            if weekdays
+            else frozenset()
+        )
+        protected_dates = protected_dates | pub_dates
+        if pub_dates:
+            visible = await publication.visible_until(db, organization_id)
+            if visible.enabled and visible.published_until is not None:
+                published_until = visible.published_until
+    else:
+        protected_dates = frozenset()
     class_ids_by_unit = {unit.unit_id: unit.class_ids for unit in unit_plan.units}
     accounting_classes = {row.id: row.class_id for row in assignments}
     priority_levels = await db.scalar(
@@ -602,6 +641,8 @@ async def load_snapshot(
         operational_unavailable=operational_unavailable,
         shared_among=shared_among,
         school_rules=rule_effects.school_rules,
+        published_until=published_until,
+        accounting_subjects=accounting_subjects,
         draft=draft,
         # A person edits the timetable that is published: the next generation applies the rest.
         swaps=rule_effects.swaps if scope is None else (),
@@ -686,6 +727,17 @@ async def load_snapshot(
             snapshot, open_debt_minutes=debt_after_substitutions(snapshot, planned, open_debt)
         )
         unreservable = unreservable_debt_assignments(snapshot)
+    deferred_published_debt: tuple[dict[str, object], ...] = ()
+    if unreservable and pub_dates and scope is None:
+        outcome = debt_after_published_period(snapshot, stability_dates=stability_dates)
+        if outcome is not None:
+            reduced_debt, deferred = outcome
+            snapshot = replace(snapshot, open_debt_minutes=reduced_debt)
+            if deferred:
+                deferred_published_debt = await _deferred_published_debt(
+                    db, organization_id, snapshot, deferred
+                )
+            unreservable = unreservable_debt_assignments(snapshot)
     if unreservable:
         raise SnapshotConfigurationError(
             "DEBT_EXCEEDS_RECOVERY_CAPACITY",
@@ -721,6 +773,12 @@ async def load_snapshot(
         snapshot=snapshot,
         periods=calendar.periods,
         published_groups=published_groups,
+        published_lessons=loaded_lessons.published_lessons,
+        published_until=published_until,
+        published_release_reasons=loaded_lessons.published_release_reasons,
+        published_class_ids=loaded_lessons.published_classes,
+        published_subject_ids=loaded_lessons.published_subjects,
+        deferred_published_debt=deferred_published_debt,
         base_version_id=active_version.id if active_version is not None else None,
         base_lesson_ids=loaded_lessons.db_id_by_identity,
         input_revision=state.input_revision,
@@ -1021,7 +1079,9 @@ async def _load_operational_reservations(
             (UnavailableResource.CLASS, block.class_id),
         ):
             if resource_id:
-                unavailable.append(Unavailability(resource_type, int(resource_id), period))
+                unavailable.append(
+                    Unavailability(resource_type, int(resource_id), period, origin="substitution")
+                )
         assignment_id = block.substitute_curricular_assignment_id
         if assignment_id is None or block.module_id is None:
             continue
@@ -2539,22 +2599,30 @@ async def _load_roles_and_meetings(
             if slot.applies_on(school_date):
                 busy.update(
                     dict.fromkeys(
-                        _teacher_busy(slot.teacher_id, filter(slot.overlaps, day_periods))
+                        _teacher_busy(
+                            slot.teacher_id, filter(slot.overlaps, day_periods), origin="role"
+                        )
                     )
                 )
     for meeting in meetings:
         day_periods = calendar.periods_by_date.get(meeting.school_date, ())
         busy.update(
-            dict.fromkeys(_teacher_busy(meeting.teacher_id, filter(meeting.overlaps, day_periods)))
+            dict.fromkeys(
+                _teacher_busy(
+                    meeting.teacher_id, filter(meeting.overlaps, day_periods), origin="meeting"
+                )
+            )
         )
     return roles, slots, meetings, tuple(busy)
 
 
-def _teacher_busy(teacher_id: int, periods: Iterable[Period]) -> tuple[Unavailability, ...]:
+def _teacher_busy(
+    teacher_id: int, periods: Iterable[Period], *, origin: str | None = None
+) -> tuple[Unavailability, ...]:
     """Physical teacher facts, one per time even when several building grids share it."""
     return tuple(
         dict.fromkeys(
-            Unavailability.physical(UnavailableResource.TEACHER, teacher_id, period)
+            Unavailability.physical(UnavailableResource.TEACHER, teacher_id, period, origin=origin)
             for period in periods
         )
     )
@@ -2604,11 +2672,19 @@ def _preference_unavailability(
             )
             weighing = weighs.get((resource_id, week), {}).get(signature)
             if weighing is None:
-                hard.append(Unavailability(resource_type, resource_id, period))
+                hard.append(
+                    Unavailability(resource_type, resource_id, period, origin=resource_type.value)
+                )
             elif weighing is not AvailabilityMark.AULAS:
-                soft.append(Unavailability(resource_type, resource_id, period))
+                soft.append(
+                    Unavailability(resource_type, resource_id, period, origin=resource_type.value)
+                )
                 if weighing is AvailabilityMark.CARGOS:
-                    roles.append(Unavailability(resource_type, resource_id, period))
+                    roles.append(
+                        Unavailability(
+                            resource_type, resource_id, period, origin=resource_type.value
+                        )
+                    )
     return hard, soft, roles
 
 
@@ -2687,6 +2763,11 @@ class _Baseline(NamedTuple):
     beyond_plan: frozenset[int] = frozenset()
     extra_ids: frozenset[int] = frozenset()
     extra: tuple[ScheduledLesson, ...] = ()
+    # Published lessons that change (W07): the active lessons, causes and names.
+    published_lessons: tuple[ScheduledLesson, ...] = ()
+    published_release_reasons: Mapping[int, str] = MappingProxyType({})
+    published_classes: Mapping[int, tuple[int, ...]] = MappingProxyType({})
+    published_subjects: Mapping[int, int | None] = MappingProxyType({})
 
 
 async def _load_baseline(
@@ -2717,6 +2798,8 @@ async def _load_baseline(
     rule_unavailable: Sequence[Unavailability] = (),
     published_groups: Sequence[GroupLesson] = (),
     only: _LessonFilter | None = None,
+    published_until: date | None = None,
+    accounting_subjects: Mapping[int, int] | None = None,
 ) -> _Baseline:
     """The published lessons, split into history and what a generation may still plan.
 
@@ -2740,6 +2823,40 @@ async def _load_baseline(
     )
     identity_by_db_id = version_lessons.identity_by_db_id
     unresolved = version_lessons.unresolved_identities
+    published_reasons: dict[int, str] | None = {} if published_until is not None else None
+    unit_subjects = {unit_id: unit.subject_id for unit_id, unit in (units or {}).items()}
+    published_classes: dict[int, tuple[int, ...]] = {}
+    published_subjects: dict[int, int | None] = {}
+    for lesson in version_lessons.lessons:
+        classes = lesson.class_ids
+        if classes is None:
+            classes = tuple(
+                sorted(version_lessons.db_ids_by_identity_class.get(lesson.lesson_id, ()))
+            )
+        published_classes[lesson.lesson_id] = tuple(classes)
+        published_subjects[lesson.lesson_id] = (
+            unit_subjects[lesson.assignment_id]
+            if lesson.assignment_id in unit_subjects
+            else (accounting_subjects or {}).get(lesson.assignment_id)
+        )
+    if published_reasons is not None and unresolved:
+        owners_by_pair = _unit_of_class_module(units or {})
+        for lesson in version_lessons.lessons:
+            if lesson.lesson_id not in unresolved:
+                continue
+            classes = published_classes.get(lesson.lesson_id, ())
+            modules = sorted({piece.module_id for piece in lesson.slices})
+            owned = [
+                owners_by_pair.get((class_id, module_id))
+                for class_id in classes
+                for module_id in modules
+            ]
+            owners = [unit_id for unit_id in owned if unit_id is not None]
+            published_reasons[lesson.lesson_id] = unresolved_lesson_cause(
+                owner_units=owners,
+                total_pairs=len(classes) * len(modules),
+                owned_pairs=len(owners),
+            )
     # Only a lesson that already started keeps the teacher recorded on it. A later
     # lesson of a former teacher keeps its slot and passes to the current teacher of
     # its unit, unless that teacher has another lesson then (it is released).
@@ -2747,6 +2864,7 @@ async def _load_baseline(
         [lesson for lesson in version_lessons.lessons if lesson.lesson_id not in unresolved],
         {unit_id: unit.teacher_id for unit_id, unit in (units or {}).items()},
         now_utc=now_utc,
+        causes=published_reasons,
     )
     # No unit plans an unresolved lesson. It still counts as history when it started,
     # and as history without credit (one warning) when nobody logged it.
@@ -2861,6 +2979,8 @@ async def _load_baseline(
             unavailable=unavailable,
             school_rules=school_rules,
         )
+        keep_for_changes = partial(keep, reasons=published_reasons)
+        evicted: frozenset[int] = frozenset()
         if swaps:
             # Before the release: the lessons of the old date move instead of leaving.
             planned = draft(
@@ -2881,7 +3001,13 @@ async def _load_baseline(
                 hours,
             )
             relocated_from = {row.lesson_id: row for row in published if row.lesson_id in moves}
+            if published_reasons is not None:
+                for lesson_id in relocated_from:
+                    published_reasons[lesson_id] = DAY_SWAP
             baseline = tuple(moves.get(row.lesson_id, row) for row in published)
+            evicted = _evicted_by_swaps(
+                published, staying, keep, unavailable, rule_unavailable, swaps
+            )
             opened_gaps = swap_gaps(
                 planned,
                 published,
@@ -2891,12 +3017,14 @@ async def _load_baseline(
                 calendar.periods,
                 published_groups,
                 hours,
-                evicted=_evicted_by_swaps(
-                    published, staying, keep, unavailable, rule_unavailable, swaps
-                ),
+                evicted=evicted,
             )
         if only is None:
-            baseline = keep(baseline)
+            baseline = keep_for_changes(baseline)
+            # Lessons evicted solely by a swap's weekday marks must keep DAY_SWAP.
+            if published_reasons is not None:
+                for lesson_id in evicted:
+                    published_reasons[lesson_id] = DAY_SWAP
             # ponytail: a lesson that a day swap moves here still refuses the generation.
             beyond_plan = _lessons_beyond_plan(
                 [row for row in baseline if row.lesson_id not in relocated_from],
@@ -2913,6 +3041,7 @@ async def _load_baseline(
                 executed,
                 now_utc=now_utc,
                 protected_dates=protected_dates,
+                reasons=published_reasons,
             )
             # After the swaps: the direction may bring lessons to a day with an absence.
             still_taught += [
@@ -2986,6 +3115,10 @@ async def _load_baseline(
         outside_plan=(
             () if only is None else _outside_plan(version_lessons, baseline, assignments or {})
         ),
+        published_lessons=(version_lessons.lessons if published_until is not None else ()),
+        published_release_reasons=MappingProxyType(dict(published_reasons or {})),
+        published_classes=MappingProxyType(published_classes),
+        published_subjects=MappingProxyType(published_subjects),
     )
 
 
@@ -3249,18 +3382,19 @@ def _without_released_lessons(
     calendar: _CalendarData,
     unavailable: tuple[Unavailability, ...],
     school_rules: SchoolRuleSet | None,
+    reasons: dict[int, str] | None = None,
 ) -> tuple[ScheduledLesson, ...]:
     """Drop the future lessons the configuration rules out, even inside the window.
 
-    The window forbids new lessons, not removals.
+    The window forbids new lessons, not removals. With ``reasons``, records the W07
+    cause of each dropped lesson.
     """
     window_unavailable = tuple(
         row for row in unavailable if row.period.school_date in protected_dates
     )
-    return tuple(
-        lesson
-        for lesson in lessons
-        if not is_released_from_window(
+    kept: list[ScheduledLesson] = []
+    for lesson in lessons:
+        reason = release_reason_from_window(
             lesson,
             assignments[lesson.assignment_id],
             now_utc=now_utc,
@@ -3270,7 +3404,11 @@ def _without_released_lessons(
             unavailable=window_unavailable,
             school_rules=school_rules,
         )
-    )
+        if reason is None:
+            kept.append(lesson)
+        elif reasons is not None:
+            reasons[lesson.lesson_id] = reason
+    return tuple(kept)
 
 
 def _curriculum_changed(lessons: Sequence[ScheduledLesson], assignment: Assignment) -> bool:
@@ -3353,6 +3491,63 @@ async def _extra_lessons(
     )
 
 
+async def _deferred_published_debt(
+    db: AsyncSession,
+    organization_id: int,
+    snapshot: PlanningSnapshot,
+    deferred: Mapping[tuple[int, int], int],
+) -> tuple[dict[str, object], ...]:
+    """The W22 list with class and subject names and the sentence the school reads."""
+    if not deferred:
+        return ()
+    units = {row.assignment_id: row for row in snapshot.assignments}
+    class_ids = {class_id for _unit_id, class_id in deferred}
+    subject_ids = {units[unit_id].subject_id for unit_id, _class_id in deferred if unit_id in units}
+    class_names = (
+        dict(
+            (
+                await db.execute(
+                    select(models.Class.id, models.Class.name).where(
+                        models.Class.organization_id == organization_id,
+                        models.Class.id.in_(class_ids),
+                    )
+                )
+            ).all()
+        )
+        if class_ids
+        else {}
+    )
+    subject_names = (
+        dict(
+            (
+                await db.execute(
+                    select(models.Subject.id, models.Subject.name).where(
+                        models.Subject.organization_id == organization_id,
+                        models.Subject.id.in_(subject_ids),
+                    )
+                )
+            ).all()
+        )
+        if subject_ids
+        else {}
+    )
+    rows = []
+    for (unit_id, class_id), minutes in sorted(deferred.items()):
+        unit = units.get(unit_id)
+        subject_id = unit.subject_id if unit is not None else None
+        rows.append(
+            {
+                "class_id": class_id,
+                "class_name": class_names.get(class_id),
+                "subject_id": subject_id,
+                "subject_name": subject_names.get(subject_id),
+                "minutes": minutes,
+                "message": DEFERRED_DEBT_MESSAGE,
+            }
+        )
+    return tuple(rows)
+
+
 def _reproject_baseline(
     lessons: Sequence[ScheduledLesson],
     assignments: Mapping[int, Assignment],
@@ -3360,6 +3555,7 @@ def _reproject_baseline(
     *,
     now_utc: datetime,
     protected_dates: frozenset[date],
+    reasons: dict[int, str] | None = None,
 ) -> tuple[ScheduledLesson, ...]:
     """Reproject movable lessons onto the current planning modules.
 
@@ -3407,6 +3603,8 @@ def _reproject_baseline(
         for row in releasable:
             if credit + row.credit_minutes > residual:
                 dropped.add(row.lesson_id)
+                if reasons is not None:
+                    reasons[row.lesson_id] = MODULE_RETIRED_OR_SHORTENED
                 continue
             fitted.append(row)
             credit += row.credit_minutes

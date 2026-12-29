@@ -54,6 +54,7 @@ from app.scheduler.domain.substitution import (
     TeacherFact,
     WeekGridBlock,
 )
+from app.scheduler.infrastructure import publication
 from app.scheduler.infrastructure.group_lessons import read_group_lessons
 from app.scheduler.infrastructure.models import (
     LESSON_TEACHER_ID,
@@ -760,8 +761,17 @@ async def _booked_minutes(
         return {}
     today = now_utc.astimezone(zone).date()
     weekdays = {row.day_of_week for row in school_facts.timeslots}
-    days = grid_dates(year.start_date, year.hard_end_date, weekdays) if weekdays else ()
+    base = max(year.start_date, today)
+    days = (
+        grid_dates(base, year.hard_end_date, weekdays)
+        if weekdays and base <= year.hard_end_date
+        else ()
+    )
     window = protected_grid_dates(days, today, await stability_window(db, organization_id))
+    published = (
+        await publication.published_dates(db, organization_id, days) if days else frozenset()
+    )
+    protected = frozenset(window) | published
     logged = (
         select(SchedulerLessonLogV1.id)
         .where(
@@ -796,7 +806,7 @@ async def _booked_minutes(
                 SchedulerLessonV1.stable_key != replaced_key,
                 or_(
                     SchedulerLessonV1.starts_at <= now_utc,
-                    SchedulerLessonV1.school_date.in_(window),
+                    SchedulerLessonV1.school_date.in_(tuple(sorted(protected))),
                 ),
                 ~logged,
                 *(

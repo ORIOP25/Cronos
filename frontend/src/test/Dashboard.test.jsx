@@ -309,6 +309,58 @@ describe('Dashboard', () => {
     expect(overview.queryByText(/sem aulas/)).not.toBeInTheDocument()
   })
 
+  it('shows no publication warning when the published period has more than a week left', () => {
+    Object.assign(useDashboard().data.alerts, { published_until: '2026-04-05', publication_warning: null })
+    renderWithRouter(<Dashboard />)
+
+    const attention = within(screen.getByTestId('alert-bar'))
+    expect(attention.getByRole('heading', { name: 'Sem tarefas pendentes' })).toBeInTheDocument()
+    expect(attention.queryByTestId('alert-publication')).not.toBeInTheDocument()
+  })
+
+  it('warns when the published schedule ends within seven days and opens schedules', async () => {
+    Object.assign(useDashboard().data.alerts, { published_until: '2026-04-05', publication_warning: 'EXPIRING' })
+    renderWithRouter(<><Dashboard /><LocationDisplay /></>)
+
+    const item = screen.getByTestId('alert-publication')
+    expect(item).toHaveAttribute('data-tone', 'warning')
+    expect(item).toHaveTextContent('O horário publicado acaba a 05/04/2026')
+    expect(item).toHaveTextContent('Publicar')
+    expect(within(item).queryByText('1')).not.toBeInTheDocument()
+    expect(screen.queryByText('1 tarefa pendente')).not.toBeInTheDocument()
+    await userEvent.click(item)
+    expect(screen.getByTestId('location-display')).toHaveTextContent('/schedules')
+  })
+
+  it('shows a red warning when the published schedule has already ended', async () => {
+    Object.assign(useDashboard().data.alerts, { published_until: '2026-03-29', publication_warning: 'EXPIRED' })
+    renderWithRouter(<><Dashboard /><LocationDisplay /></>)
+
+    const item = screen.getByTestId('alert-publication')
+    expect(item).toHaveAttribute('data-tone', 'danger')
+    expect(item).toHaveTextContent('Os professores e os alunos não veem aulas desde 29/03/2026')
+    expect(item).toHaveTextContent('Publicar')
+    expect(within(item).queryByText('1')).not.toBeInTheDocument()
+    await userEvent.click(item)
+    expect(screen.getByTestId('location-display')).toHaveTextContent('/schedules')
+  })
+
+  it('hides the publication warning when published_until is missing', () => {
+    Object.assign(useDashboard().data.alerts, { published_until: null, publication_warning: 'EXPIRING' })
+    renderWithRouter(<Dashboard />)
+
+    expect(screen.queryByTestId('alert-publication')).not.toBeInTheDocument()
+  })
+
+  it('shows no publication warning when the year is published to its hard end date', () => {
+    Object.assign(useDashboard().data.alerts, { published_until: '2027-07-31', publication_warning: null })
+    renderWithRouter(<Dashboard />)
+
+    const attention = within(screen.getByTestId('alert-bar'))
+    expect(attention.getByRole('heading', { name: 'Sem tarefas pendentes' })).toBeInTheDocument()
+    expect(attention.queryByTestId('alert-publication')).not.toBeInTheDocument()
+  })
+
   it('keeps the daily tasks visible when the trends fail to load', async () => {
     const refetch = vi.fn()
     useDashboardInsights.mockReturnValue({ data: undefined, isLoading: false, isError: true, error: new Error('boom'), refetch })

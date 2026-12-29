@@ -195,6 +195,7 @@ describe('Schedules publication bar', () => {
     expect(mocks.publicationRequest).toHaveBeenCalledWith(true, '2026-04-05')
     expect(within(dialog).getByText('Faltas por decidir nessas semanas: 3')).toBeInTheDocument()
     expect(within(dialog).getByText('Horas por colocar no ano: 12 h')).toBeInTheDocument()
+    expect(within(dialog).getByText('Gerar de novo não altera estas semanas.')).toBeInTheDocument()
     const confirm = within(dialog).getByRole('button', { name: 'Publicar' })
     expect(confirm).toBeEnabled()
 
@@ -333,6 +334,7 @@ describe('Schedules publication bar', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Continuar' }))
 
     expect(await within(dialog).findByText('Retirar semanas até 22/03/2026')).toBeInTheDocument()
+    expect(within(dialog).queryByText('Gerar de novo não altera estas semanas.')).not.toBeInTheDocument()
     expect(mocks.publicationRequest).toHaveBeenCalledWith(true, '2026-03-22')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Retirar' }))
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 
 from app.scheduler.domain.calendar import Period
@@ -24,6 +24,13 @@ from app.scheduler.domain.candidate import (
     is_physically_protected,
 )
 from app.scheduler.domain.pins import place_pins
+from app.scheduler.domain.published_changes import (
+    CLASS_CLOSED_OR_FCT,
+    MODULE_HELD,
+    SCHOOL_CLOSED,
+    SCHOOL_RULE,
+    overlapping_unavailability_cause,
+)
 from app.scheduler.domain.rule_primitives import SchoolRuleSet
 
 
@@ -143,6 +150,62 @@ def debt_after_substitutions(
     return debt
 
 
+def debt_after_published_period(
+    snapshot: PlanningSnapshot,
+    *,
+    stability_dates: frozenset[date],
+) -> tuple[dict[int, int], dict[tuple[int, int], int]] | None:
+    """The open debt after setting aside what only the published days made impossible (W22).
+
+    Returns ``(debt, deferred)`` where ``debt`` keeps every claim key and never falls
+    below the minutes already held on protected lessons. Returns None when the debt
+    would still not fit with only the stability window, so the caller refuses as today.
+    """
+    debt = dict(snapshot.open_debt_minutes)
+    if snapshot.active_version_id is None or not debt:
+        return debt, {}
+    beyond_with = _unreservable_debt(snapshot)
+    if not beyond_with:
+        return debt, {}
+    now_utc = snapshot.now_utc
+    without_published = replace(
+        snapshot,
+        protected_lessons=tuple(
+            lesson
+            for lesson in snapshot.protected_lessons
+            if (now_utc is not None and lesson.period.start_utc <= now_utc)
+            or lesson.period.school_date in stability_dates
+        ),
+        protected_dates=stability_dates,
+    )
+    kept_ids = {lesson.lesson_id for lesson in without_published.protected_lessons}
+    without_published = replace(
+        without_published,
+        reservations=tuple(row for row in snapshot.reservations if row.lesson_id in kept_ids),
+    )
+    if _unreservable_debt(without_published):
+        return None
+    held = _held_debt(snapshot)
+    claim_order = tuple(snapshot.open_debt_minutes)
+    deferred: dict[tuple[int, int], int] = {}
+    for group in sorted(beyond_with):
+        left = beyond_with[group]
+        paid_total = 0
+        for claim_id in claim_order:
+            if left <= 0:
+                break
+            if _claim_group(snapshot, claim_id) != group:
+                continue
+            paid = min(left, max(0, debt[claim_id] - held[claim_id]))
+            if paid:
+                debt[claim_id] -= paid
+                left -= paid
+                paid_total += paid
+        if paid_total:
+            deferred[group] = paid_total
+    return debt, deferred
+
+
 def _overlaps(period: Period, other: Period) -> bool:
     return period.start_utc < other.end_utc and other.start_utc < period.end_utc
 
@@ -225,6 +288,55 @@ def rooms_for(snapshot: PlanningSnapshot, assignment: Assignment, period: Period
     return eligible & choice.allowed
 
 
+def release_reason_from_window(
+    lesson: ScheduledLesson,
+    assignment: Assignment,
+    *,
+    now_utc: datetime,
+    protected_dates: frozenset[date],
+    blocked_dates: frozenset[date],
+    class_blocked_dates: Mapping[int, frozenset[date]],
+    unavailable: Iterable[Unavailability],
+    school_rules: SchoolRuleSet | None = None,
+    module_ids: Iterable[int] | None = None,
+) -> str | None:
+    """The W07 cause when a published lesson inside the window must be released.
+
+    Returns None when the lesson stays. The checks and their order are those of
+    ``is_released_from_window``; only the cause is added.
+    """
+    school_date = lesson.period.school_date
+    if lesson.period.start_utc <= now_utc or school_date not in protected_dates:
+        return None
+    if school_date in blocked_dates:
+        return SCHOOL_CLOSED
+    if any(
+        school_date in class_blocked_dates.get(class_id, frozenset())
+        for class_id in assignment.class_ids
+    ):
+        return CLASS_CLOSED_OR_FCT
+    if school_rules and school_rules.blocks(assignment.assignment_id, lesson.period):
+        return SCHOOL_RULE
+    if module_ids is None:
+        module_ids = tuple(slice_.module_id for slice_ in lesson.slices)
+    if school_rules and any(
+        school_rules.module_held(assignment.assignment_id, module_id, school_date)
+        for module_id in module_ids
+    ):
+        return MODULE_HELD
+    resources = {
+        (UnavailableResource.TEACHER, lesson.teacher_id or assignment.teacher_id),
+        (UnavailableResource.ROOM, lesson.room_id),
+        *((UnavailableResource.CLASS, class_id) for class_id in assignment.class_ids),
+    }
+    matches = (
+        (row.resource_type.value, row.origin)
+        for row in unavailable
+        if (row.resource_type, row.resource_id) in resources and row.overlaps(lesson.period)
+    )
+    return overlapping_unavailability_cause(matches)
+
+
 def is_released_from_window(
     lesson: ScheduledLesson,
     assignment: Assignment,
@@ -244,31 +356,19 @@ def is_released_from_window(
     teacher, one of its classes or its room, blocked by a school rule or carrying
     credit of a held module, cannot stay, so it is released.
     """
-    school_date = lesson.period.school_date
-    if lesson.period.start_utc <= now_utc or school_date not in protected_dates:
-        return False
-    if school_date in blocked_dates or any(
-        school_date in class_blocked_dates.get(class_id, frozenset())
-        for class_id in assignment.class_ids
-    ):
-        return True
-    if school_rules and school_rules.blocks(assignment.assignment_id, lesson.period):
-        return True
-    if module_ids is None:
-        module_ids = tuple(slice_.module_id for slice_ in lesson.slices)
-    if school_rules and any(
-        school_rules.module_held(assignment.assignment_id, module_id, school_date)
-        for module_id in module_ids
-    ):
-        return True
-    resources = {
-        (UnavailableResource.TEACHER, lesson.teacher_id or assignment.teacher_id),
-        (UnavailableResource.ROOM, lesson.room_id),
-        *((UnavailableResource.CLASS, class_id) for class_id in assignment.class_ids),
-    }
-    return any(
-        (row.resource_type, row.resource_id) in resources and row.overlaps(lesson.period)
-        for row in unavailable
+    return (
+        release_reason_from_window(
+            lesson,
+            assignment,
+            now_utc=now_utc,
+            protected_dates=protected_dates,
+            blocked_dates=blocked_dates,
+            class_blocked_dates=class_blocked_dates,
+            unavailable=unavailable,
+            school_rules=school_rules,
+            module_ids=module_ids,
+        )
+        is not None
     )
 
 

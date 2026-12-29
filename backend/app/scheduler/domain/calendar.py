@@ -181,14 +181,26 @@ def first_editable_grid_date(
     school_start_date: date,
     weekdays: set[int],
     window_days: int,
+    published_until: date | None = None,
 ) -> date:
     """Return the first editable date after protecting a window of grid days."""
     if type(school_today) is not date or type(school_start_date) is not date:
         raise ValueError("School dates must be dates.")
+    if published_until is not None and type(published_until) is not date:
+        raise ValueError("Published date must be a date.")
     if type(window_days) is not int or window_days < 0:
         raise ValueError("Repair window must be a non-negative integer.")
     base = max(school_today, school_start_date)
     if window_days == 0 or not weekdays:
-        return base
-    horizon = base + timedelta(days=7 * (window_days + 1))
-    return grid_dates(base, horizon, weekdays)[window_days]
+        editable = base
+    else:
+        horizon = base + timedelta(days=7 * (window_days + 1))
+        editable = grid_dates(base, horizon, weekdays)[window_days]
+    if published_until is None:
+        return editable
+    published_base = published_until + timedelta(days=1)
+    if not weekdays:
+        return max(editable, published_base)
+    horizon = published_base + timedelta(days=7)
+    first_after_published = grid_dates(published_base, horizon, weekdays)[0]
+    return max(editable, first_after_published)
