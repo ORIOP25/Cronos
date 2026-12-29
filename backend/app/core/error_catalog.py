@@ -214,6 +214,12 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     },
     "export_busy": {"message": "Tente dentro de momentos.", "retryable": True},
     "export_no_lessons": {"message": "Não há aulas nessas datas."},
+    "eschooling_disabled": {
+        "message": "Ligue primeiro a opção de passar horários para o eSchooling.",
+    },
+    "eschooling_missing_codes": {
+        "message": "Há códigos em falta. Preencha-os antes de marcar como passado.",
+    },
     "proposal_preview_forbidden": {"message": "Só a direção pode ver a proposta pendente."},
     "proposal_not_found": {"message": "Proposta não encontrada."},
     "INTERNSHIP_FLOW_INVALID": {
