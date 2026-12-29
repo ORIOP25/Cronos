@@ -308,4 +308,5 @@ async def test_f6_r58_group_lesson_on_closed_published_day_appears_in_list(db_se
     assert row["change_type"] == GROUP_ON_CLOSED_DAY
     assert row["reason_code"] == GROUP_ON_CLOSED_DAY
     assert row["reason_label"] == "Continua marcada num dia fechado"
+    assert row["group_name"] == group.name
     assert row["before"]["date"] == group_day.isoformat()

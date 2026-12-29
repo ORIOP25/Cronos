@@ -326,3 +326,41 @@ def test_w22_debt_after_published_period_only_defers_published_excess():
         reservations=(),
     )
     assert debt_after_published_period(empty, stability_dates=frozenset()) == ({}, {})
+
+
+def test_review_origins_rule_and_day_swap_map_to_expected_causes():
+    from app.scheduler.domain.capacity import release_reason_from_window
+    from app.scheduler.domain.published_changes import DAY_SWAP, SCHOOL_RULE
+
+    lesson = _lesson(1, DAY)
+    assignment = _assignment()
+    rule_unavail = Unavailability.physical(
+        UnavailableResource.TEACHER, assignment.teacher_id, lesson.period, origin="rule"
+    )
+    swap_unavail = Unavailability.physical(
+        UnavailableResource.TEACHER, assignment.teacher_id, lesson.period, origin="day_swap"
+    )
+    assert (
+        release_reason_from_window(
+            lesson,
+            assignment,
+            now_utc=NOW,
+            protected_dates=frozenset({DAY}),
+            blocked_dates=frozenset(),
+            class_blocked_dates={},
+            unavailable=(rule_unavail,),
+        )
+        == SCHOOL_RULE
+    )
+    assert (
+        release_reason_from_window(
+            lesson,
+            assignment,
+            now_utc=NOW,
+            protected_dates=frozenset({DAY}),
+            blocked_dates=frozenset(),
+            class_blocked_dates={},
+            unavailable=(swap_unavail,),
+        )
+        == DAY_SWAP
+    )

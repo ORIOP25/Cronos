@@ -3425,8 +3425,12 @@ class SchedulerV1PublishedChangeRead(BaseModel):
     group_id: int | None = None
     group_name: str | None = None
     class_id: int | None = None
+    class_name: str | None = None
     class_ids: list[int] = Field(default_factory=list)
     subject_id: int | None = None
+    subject_name: str | None = None
+    room_name: str | None = None
+    teacher_name: str | None = None
     change_type: str
     reason_code: str
     reason_label: str

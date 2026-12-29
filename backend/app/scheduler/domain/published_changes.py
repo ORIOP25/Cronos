@@ -71,6 +71,10 @@ def reason_or_other(reasons: Mapping[int, str] | None, lesson_id: int) -> str:
 
 def unavailability_cause(resource_type: str, origin: str | None = None) -> str:
     """The W07 cause of an unavailability row, by its origin and resource."""
+    if origin == "day_swap":
+        return DAY_SWAP
+    if origin == "rule":
+        return SCHOOL_RULE
     if origin in BUSY_ORIGINS:
         return BUSY_MEETING_ROLE_OR_SUB
     return {
@@ -87,6 +91,12 @@ def overlapping_unavailability_cause(
     pairs = list(rows)
     if not pairs:
         return None
+    for _resource_type, origin in pairs:
+        if origin == "day_swap":
+            return DAY_SWAP
+    for _resource_type, origin in pairs:
+        if origin == "rule":
+            return SCHOOL_RULE
     for _resource_type, origin in pairs:
         if origin in BUSY_ORIGINS:
             return BUSY_MEETING_ROLE_OR_SUB

@@ -3004,6 +3004,12 @@ async def _load_baseline(
                 for lesson_id in relocated_from:
                     published_reasons[lesson_id] = DAY_SWAP
             baseline = tuple(moves.get(row.lesson_id, row) for row in published)
+            evicted = _evicted_by_swaps(
+                published, staying, keep, unavailable, rule_unavailable, swaps
+            )
+            if published_reasons is not None:
+                for lesson_id in evicted:
+                    published_reasons[lesson_id] = DAY_SWAP
             opened_gaps = swap_gaps(
                 planned,
                 published,
@@ -3013,9 +3019,7 @@ async def _load_baseline(
                 calendar.periods,
                 published_groups,
                 hours,
-                evicted=_evicted_by_swaps(
-                    published, staying, keep, unavailable, rule_unavailable, swaps
-                ),
+                evicted=evicted,
             )
         if only is None:
             baseline = keep_for_changes(baseline)
