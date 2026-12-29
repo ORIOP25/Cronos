@@ -36,7 +36,7 @@ const LOCK_LABELS = {
   STARTED: 'Esta aula já começou.',
   RECORDED: 'Esta aula já tem registo.',
   FIXED_TIME: 'Esta aula tem hora marcada numa regra. Mude-a em Regras.',
-  OUTDATED: 'O professor ou os módulos desta disciplina mudaram. Atualize o horário antes de mudar esta aula.',
+  OUTDATED: 'O professor, os módulos ou as horas desta disciplina mudaram. Atualize o horário antes de mudar esta aula.',
 }
 
 const labelOf = (labels, code) => (

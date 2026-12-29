@@ -32,7 +32,6 @@ from app.scheduler.domain.debt import (
 from app.scheduler.domain.demand import (
     ExecutionEntry,
     ModuleCredit,
-    frontier_credit,
     remaining_minutes,
 )
 from app.scheduler.domain.lesson_time import execution_allowed
@@ -1577,18 +1576,22 @@ def _substitute_exclusions(
                 )
             )
         else:
-            try:
-                frontier_credit(
-                    modules, facts.progress.get(assignment.id, {}), lesson.credit_minutes
+            exclusions.extend(
+                _hours_exclusions(
+                    *(
+                        sum(
+                            max(
+                                0,
+                                row.required_minutes
+                                - progress.get(assignment.id, {}).get(row.module_id, 0),
+                            )
+                            for row in modules
+                        )
+                        for progress in (facts.progress, facts.booked_progress)
+                    ),
+                    lesson.credit_minutes,
                 )
-            except ValueError:
-                exclusions.append(
-                    exclusion(
-                        "no_capacity",
-                        "A disciplina substituta não tem minutos curriculares disponíveis.",
-                        "capacity",
-                    )
-                )
+            )
         return exclusions, chosen_room
     # J14: a joint substitute gives another subject jointly to the same classes.
     joint_group_id = facts.joint_group_for_classes.get((subject_id, tuple(class_ids)))
@@ -1621,21 +1624,43 @@ def _substitute_exclusions(
         return exclusions, chosen_room
     class_set = set(class_ids)
     residual_assignments = [row for row in found_assignments if row.class_id in class_set]
-    residual = joint_residual_minutes(
-        [row.id for row in residual_assignments],
-        facts.planning,
-        facts.progress,
-        joint_modules,
+    exclusions.extend(
+        _hours_exclusions(
+            *(
+                joint_residual_minutes(
+                    [row.id for row in residual_assignments],
+                    facts.planning,
+                    progress,
+                    joint_modules,
+                )
+                for progress in (facts.progress, facts.booked_progress)
+            ),
+            lesson.credit_minutes,
+        )
     )
-    if residual < lesson.credit_minutes:
-        exclusions.append(
+    return exclusions, chosen_room
+
+
+def _hours_exclusions(left: int, free: int, needed: int) -> list[dict]:
+    """Why a subject has no hours for the lesson: all given, or taken by lessons that stay."""
+    if left < needed:
+        return [
             exclusion(
                 "no_capacity",
                 "A disciplina substituta não tem minutos curriculares disponíveis.",
                 "capacity",
             )
-        )
-    return exclusions, chosen_room
+        ]
+    if free < needed:
+        return [
+            exclusion(
+                "hours_already_booked",
+                "As últimas horas da disciplina já estão ocupadas por aulas dos próximos dias "
+                "ou por aulas dadas sem sumário.",
+                "capacity",
+            )
+        ]
+    return []
 
 
 def _lesson_not_finished_error() -> AppError:
@@ -2254,6 +2279,7 @@ async def _plan_substitution(
             lesson,
             item,
             ((payload.substitute_teacher_id, payload.substitute_subject_id),),
+            now_utc=now_utc,
         )
     exclusions, chosen_room = _substitute_exclusions(
         facts,
@@ -2268,6 +2294,7 @@ async def _plan_substitution(
             "teacher_unknown": 422,
             "no_modules": 422,
             "no_capacity": 422,
+            "hours_already_booked": 422,
         }
         raise _error(status_by_code.get(first["code"], 409), first["message"])
     _, version, zone = context
@@ -2291,6 +2318,7 @@ async def _plan_substitution(
         [assignment.id],
         lesson,
         zone,
+        facts.hand_set,
         joint=len(facts.class_ids) > 1,
     )
     module_ids = lesson_module_ids(
@@ -2760,6 +2788,7 @@ async def rank_substitutes(
     year: models.SchedulerSchoolYear,
     version: SchedulerVersionV1,
     school_facts: SchoolFacts,
+    now_utc: datetime | None = None,
 ) -> tuple[list[dict], LessonFacts]:
     """Eligible substitutes for one occurrence item in today's ranked order, and their facts."""
     context = (year, version, ZoneInfo(year.timezone))
@@ -2767,7 +2796,14 @@ async def rank_substitutes(
     rows = await load_class_candidates(db, organization_id, year.id, item)
     candidates = tuple((teacher.id, subject.id) for teacher, subject, _assignment in rows)
     facts = await load_lesson_facts(
-        db, organization_id, context, school_facts, occurrence_lesson, item, candidates
+        db,
+        organization_id,
+        context,
+        school_facts,
+        occurrence_lesson,
+        item,
+        candidates,
+        now_utc=now_utc,
     )
     eligible: list[CandidateFact] = []
     for teacher, subject, _assignment in rows:

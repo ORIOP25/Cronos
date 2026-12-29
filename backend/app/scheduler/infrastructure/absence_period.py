@@ -540,7 +540,7 @@ async def _run_absence_period(
         )
         item = await occurrences_v1.get_occurrence(db, organization_id, log.id, moment)
         recommendations, facts = await occurrences_v1.rank_substitutes(
-            db, organization_id, item, year, version, school_facts
+            db, organization_id, item, year, version, school_facts, moment
         )
         # A substitution needs a block of the grid: without one, every choice is refused.
         candidates = _candidate_payload(recommendations) if item["timeslot_id"] else []

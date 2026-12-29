@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from uuid import uuid4
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -34,6 +34,7 @@ from app.scheduler.domain.demand import (
     completed_by_module,
     remaining_minutes,
 )
+from app.scheduler.domain.planned_credit import HandSetHours, TakenBack
 from app.scheduler.domain.projection import ModuleRequirement
 from app.scheduler.infrastructure.class_modules import (
     ClassSubjectKey,
@@ -58,6 +59,8 @@ from app.scheduler.infrastructure.steady_reads import steady
 ERR_MISSING_STATE = "Scheduler school-year state does not exist."
 # Origin of the hours of a module that a person set by hand.
 MANUAL_ADJUST_PREFIX = "manual-adjust:"
+LESSON_LOG_PREFIX = "lesson-log:"
+SUBSTITUTION_PREFIX = "substitution:"
 
 
 async def _locked_assignment(
@@ -1506,31 +1509,111 @@ async def load_credited_modules(
     return credited
 
 
-async def load_manual_adjustments(
-    db: AsyncSession, organization_id: int, school_year_id: int
-) -> dict[tuple[int, int], datetime]:
-    """When a person last set hours of each class and subject by hand.
+async def load_hand_set_hours(
+    db: AsyncSession,
+    organization_id: int,
+    school_year_id: int,
+    class_ids: Collection[int] | None = None,
+) -> HandSetHours:
+    """The hours that a person wrote by hand, for the whole year or for some classes.
 
-    By subject, not by module: hours that do not fit in one module go to another. All
-    its teachers count together, because a module can change teacher afterwards.
+    By class and module, whoever teaches it: a module can change teacher afterwards.
     """
-    key = (CurricularAssignment.class_id, CurricularAssignment.subject_id)
-    rows = await db.execute(
-        select(*key, func.max(CurricularExecution.recorded_at))
-        .select_from(CurricularExecution)
-        .join(
-            CurricularAssignment,
-            (CurricularAssignment.organization_id == CurricularExecution.organization_id)
-            & (CurricularAssignment.id == CurricularExecution.assignment_id),
+    key = (CurricularAssignment.class_id, CurricularExecutionCredit.module_id)
+    rows = (
+        await db.execute(
+            select(*key, func.max(CurricularExecution.recorded_at))
+            .select_from(CurricularExecution)
+            .join(
+                CurricularExecutionCredit,
+                CurricularExecutionCredit.execution_id == CurricularExecution.id,
+            )
+            .join(
+                CurricularAssignment,
+                (CurricularAssignment.organization_id == CurricularExecution.organization_id)
+                & (CurricularAssignment.id == CurricularExecution.assignment_id),
+            )
+            .where(
+                CurricularExecution.organization_id == organization_id,
+                CurricularExecution.origin.startswith(MANUAL_ADJUST_PREFIX),
+                CurricularAssignment.school_year_id == school_year_id,
+                *([] if class_ids is None else [CurricularAssignment.class_id.in_(class_ids)]),
+            )
+            .group_by(*key)
         )
-        .where(
-            CurricularExecution.organization_id == organization_id,
-            CurricularExecution.origin.startswith(MANUAL_ADJUST_PREFIX),
-            CurricularAssignment.school_year_id == school_year_id,
-        )
-        .group_by(*key)
+    ).all()
+    if not rows:
+        return HandSetHours()
+    set_at = {(class_id, module_id): moment for class_id, module_id, moment in rows}
+    return HandSetHours(
+        set_at,
+        await _taken_back(db, organization_id, school_year_id, min(set_at.values())),
     )
-    return {(class_id, subject_id): moment for class_id, subject_id, moment in rows}
+
+
+async def _taken_back(
+    db: AsyncSession, organization_id: int, school_year_id: int, since: datetime
+) -> dict[tuple[str, int], TakenBack]:
+    """The last credit that lessons and substitutions lost after ``since``, by class.
+
+    A lesson goes by its stable key, which its copies share; a substitution by its origin.
+    """
+    rows = (
+        await db.execute(
+            select(
+                CurricularExecution.origin,
+                CurricularAssignment.class_id,
+                CurricularExecution.recorded_at,
+                CurricularExecutionCredit.module_id,
+                CurricularExecutionCredit.delta_minutes,
+            )
+            .join(
+                CurricularExecutionCredit,
+                CurricularExecutionCredit.execution_id == CurricularExecution.id,
+            )
+            .join(
+                CurricularAssignment,
+                (CurricularAssignment.organization_id == CurricularExecution.organization_id)
+                & (CurricularAssignment.id == CurricularExecution.assignment_id),
+            )
+            .where(
+                CurricularExecution.organization_id == organization_id,
+                CurricularAssignment.school_year_id == school_year_id,
+                CurricularExecution.reversal_of_id.is_not(None),
+                CurricularExecution.recorded_at > since,
+                or_(
+                    CurricularExecution.origin.startswith(LESSON_LOG_PREFIX),
+                    CurricularExecution.origin.startswith(SUBSTITUTION_PREFIX),
+                ),
+            )
+        )
+    ).all()
+    lesson_ids = {
+        int(row.origin.removeprefix(LESSON_LOG_PREFIX))
+        for row in rows
+        if row.origin.startswith(LESSON_LOG_PREFIX)
+    }
+    keys = {
+        f"{LESSON_LOG_PREFIX}{lesson_id}": stable_key
+        for lesson_id, stable_key in (
+            await db.execute(
+                select(SchedulerLessonV1.id, SchedulerLessonV1.stable_key).where(
+                    SchedulerLessonV1.organization_id == organization_id,
+                    SchedulerLessonV1.id.in_(lesson_ids),
+                )
+            )
+            if lesson_ids
+            else ()
+        )
+    }
+    lost: dict[tuple[str, int], dict[datetime, list[ModuleCredit]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for origin, class_id, moment, module_id, minutes in rows:
+        lost[keys.get(origin, origin), class_id][moment].append(
+            ModuleCredit(module_id, abs(minutes))
+        )
+    return {key: TakenBack(max(by), tuple(by[max(by)])) for key, by in lost.items()}
 
 
 async def store_requirements(
@@ -1634,16 +1717,18 @@ async def load_open_debt(
     organization_id: int,
     assignment_ids: Sequence[int],
 ) -> tuple[dict[int, int], dict[int, int]]:
-    """Open minutes and assignment per debt claim, without counting reservations."""
+    """Open minutes and assignment per debt claim, oldest first, without the reservations."""
     identifiers = sorted(set(assignment_ids))
     if not identifiers:
         return {}, {}
     debts = (
         await db.scalars(
-            select(CurricularDebt).where(
+            select(CurricularDebt)
+            .where(
                 CurricularDebt.organization_id == organization_id,
                 CurricularDebt.assignment_id.in_(identifiers),
             )
+            .order_by(CurricularDebt.origin_date, CurricularDebt.id)
         )
     ).all()
     if not debts:

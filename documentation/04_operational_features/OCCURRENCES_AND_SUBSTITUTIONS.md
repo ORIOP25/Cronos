@@ -77,6 +77,9 @@ Limits: a teacher who is absent on the same days, but free at that hour, can sti
 - `GIVEN` before the lesson end returns `422 lesson_not_finished`.
 - A planned substitution reports `hours_given` as zero.
 - A planned substitution already uses the hours of the substitute subject: a candidate needs room for the lesson after every substitution still to give (`no_capacity`), and the module of a new one comes after the earlier ones. A generation takes those hours in module order (`_apply_operational_demand`).
+- A candidate also needs hours beyond the published lessons that the next generation cannot take away: those of the protected days and those already given without a log (`hours_already_booked`).
+- A substitute lesson beyond the last hour of its subject is completed and credits what is left, possibly nothing.
+- The open debt that no lesson can recover, but that a planned substitution of the subject will pay, does not refuse a generation (`debt_after_substitutions`).
 - Completing the substitute block credits only the substitute curricular assignment.
 - Reversing a completed substitute block requires explicit confirmation.
 - A reported absence without a decision blocks schedule generation (`409 pending_reviews`).

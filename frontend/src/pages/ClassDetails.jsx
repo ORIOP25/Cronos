@@ -184,6 +184,7 @@ const ModuleRow = memo(function ModuleRow({ module, isEditing, editValue, onChan
                 onChange={handleInputChange}
                 size="sm"
                 aria-label={`Horas de ${module.name}`}
+                aria-describedby="progress-total-help"
                 style={{ width: '70px', textAlign: 'center' }}
               />
               <span className="text-muted fw-medium" style={{ fontSize: 'var(--cronos-text-small)', whiteSpace: 'nowrap' }}>
@@ -1037,6 +1038,12 @@ const ClassDetails = () => {
             </p>
           ) : (
             <>
+              {editingProgress && (
+                <p className="text-muted small" id="progress-total-help">
+                  Escreva o total de horas já dadas em cada módulo. Inclua as aulas que ainda não têm sumário:
+                  um sumário entregue depois não soma horas.
+                </p>
+              )}
               <div className="mb-4">
                 <div className="d-flex justify-content-between align-items-center mb-2">
                   <strong style={{ fontSize: 'var(--cronos-text-body)' }}>Progresso Global</strong>

@@ -8,7 +8,7 @@ from app.scheduler.domain.candidate import CandidateSchedule, SchedulingStrategy
 from app.scheduler.domain.candidate_validation import validate_candidate
 from app.scheduler.infrastructure.models import SchedulerJobV1, SchedulerLessonV1
 from app.scheduler.infrastructure.operations import adjust_class_progress
-from app.scheduler.infrastructure.snapshot import SnapshotConfigurationError, load_snapshot
+from app.scheduler.infrastructure.snapshot import load_snapshot
 from app.services import room_service, school_rule_service, settings_service
 from tests._support.scheduler_v1 import (
     MOMENT,
@@ -316,7 +316,9 @@ async def test_teacher_unavailable_on_a_day_inside_the_14_day_window_removes_tha
     await assert_closed_day_released_and_window_kept(db_session, seed, previous, closed, window)
 
 
-async def test_manual_credit_inside_the_window_is_refused_with_a_clear_error(db_session):
+async def test_manual_credit_inside_the_window_keeps_its_lessons_and_reports_the_extra_one(
+    db_session,
+):
     seed = await seed_generatable_school(
         db_session,
         clerk_org_id="adaptive_protected_credit",
@@ -334,14 +336,19 @@ async def test_manual_credit_inside_the_window_is_refused_with_a_clear_error(db_
     )
     await db_session.commit()
 
-    with pytest.raises(SnapshotConfigurationError) as error:
-        await load_snapshot(
-            db_session,
-            seed.organization.id,
-            strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
-            now_utc=MOMENT,
-            school_year_id=seed.year.id,
-        )
+    bundle = await load_snapshot(
+        db_session,
+        seed.organization.id,
+        strategy=SchedulingStrategy.ADAPTIVE_RECOVERY,
+        now_utc=MOMENT,
+        school_year_id=seed.year.id,
+    )
 
-    assert error.value.code == "PROTECTED_LESSON_EXCEEDS_CURRICULUM"
-    assert "janela de estabilidade" in str(error.value)
+    # 150 minutes, 50 of them by hand: the last of the three published lessons is extra.
+    first, second, last = await active_lessons(db_session, seed)
+    assert [row.lesson_id for row in bundle.snapshot.protected_lessons] == [
+        int(first.stable_key),
+        int(second.stable_key),
+    ]
+    assert bundle.extra_lesson_ids == {int(last.stable_key)}
+    assert [(row.day, row.minutes) for row in bundle.extra_lessons] == [(last.school_date, 50)]

@@ -871,13 +871,14 @@ async def test_settle_past_substitutions_batches_origin_query_once_per_run(db_se
         event.remove(sync_engine, "before_cursor_execute", _capture)
 
     assert result.lessons == 4
-    # Only 1 batched substitution origin read (not 2 per block = 8), plus inserts
+    # One batched read of the substitution origins (not 2 per block = 8) and one of the hours
+    # written by hand, whose total already holds the earlier lessons; plus inserts.
     select_origin_queries = [
         q
         for q in queries
         if q.lstrip().upper().startswith("SELECT") and ("substitution:" in q or "LIKE" in q.upper())
     ]
-    assert len(select_origin_queries) == 1
+    assert len(select_origin_queries) == 2
 
 
 @pytest.mark.parametrize("initial_logs", [False, True])

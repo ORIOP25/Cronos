@@ -689,9 +689,10 @@ async def _validate_approval_candidate(
             version_lessons.lessons,
             {row.assignment_id: row for row in bundle.snapshot.assignments},
             bundle.snapshot.executed_minutes,
-            bundle.adjusted_at,
+            bundle.hand_set,
             now_utc=now_utc,
             retired_ids=version_lessons.unresolved_identities,
+            extra_ids=bundle.extra_lesson_ids,
         )
     except ValueError as exc:
         await _mark_stale(
@@ -947,9 +948,10 @@ async def _carry_consumed_lessons(
         version_lessons.lessons,
         {row.assignment_id: row for row in bundle.snapshot.assignments},
         bundle.snapshot.executed_minutes,
-        bundle.adjusted_at,
+        bundle.hand_set,
         now_utc=now_utc,
         retired_ids=version_lessons.unresolved_identities,
+        extra_ids=bundle.extra_lesson_ids,
     )
     consumed_identities = {
         lesson.lesson_id for lesson in consumed if lesson.lesson_id not in candidate_identities
@@ -997,8 +999,14 @@ async def _carry_consumed_lessons(
             school_year_id=school_year_id,
             version_id=new_version_id,
             assignment_id=row.assignment_id,
-            # History keeps the recorded teacher (F1-I04); old code left it empty.
-            teacher_id=row.teacher_id or teacher_by_assignment[row.assignment_id],
+            # History keeps the recorded teacher (F1-I04); old code left it empty. A lesson
+            # beyond the hours of its subject is still to come: its current teacher gives it.
+            teacher_id=(
+                teacher_by_assignment[row.assignment_id]
+                if row.teacher_id is None
+                or (identity in bundle.extra_lesson_ids and row.starts_at > now_utc)
+                else row.teacher_id
+            ),
             stable_key=row.stable_key,
             school_date=row.school_date,
             starts_at=row.starts_at,

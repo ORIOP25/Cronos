@@ -15,6 +15,8 @@ from app.scheduler.domain.candidate import (
     split_consumed_lessons,
     split_uncredited_lessons,
 )
+from app.scheduler.domain.demand import ModuleCredit
+from app.scheduler.domain.planned_credit import HandSetHours, TakenBack
 from app.scheduler.domain.projection import ModuleRequirement, ModuleSlice
 
 TZ = "Europe/Lisbon"
@@ -391,43 +393,56 @@ def test_a_past_lesson_of_a_module_the_assignment_no_longer_holds_is_history_wit
     )
 
 
-ADJUSTED = {1: datetime(2026, 9, 30, tzinfo=UTC)}
+def test_hours_set_by_hand_hold_every_lesson_that_ended_before_them():
+    first, second = (_taught(row, 1, date(2026, 9, 13 + row)) for row in (1, 2))
+
+    def split(set_at, taken_back=None):
+        hours = HandSetHours(set_at, taken_back or {})
+        rows = split_consumed_lessons([first, second], {1: _assignment()}, {1: {1: 0}}, hours)
+        return tuple([row.lesson_id for row in part] for part in rows)
+
+    # The number holds them whatever its value.
+    written = {(1, 1): second.period.end_utc}
+    assert split(written) == ([1, 2], [])
+    assert split({(1, 1): first.period.end_utc}) == ([1], [2])
+    assert split({(1, 1): first.period.end_utc - timedelta(minutes=1)}) == ([], [1, 2])
+    # Another class, another module, or no number at all.
+    for other in ({(3, 1): second.period.end_utc}, {(1, 9): second.period.end_utc}, {}):
+        assert split(other) == ([], [1, 2])
+    # A lesson of the total that lost its hours afterwards is no longer in it.
+    after = second.period.end_utc + timedelta(minutes=1)
+    lost = TakenBack(after, (ModuleCredit(1, 60),))
+    assert split(written, {("1", 1): lost}) == ([2], [1])
+    assert split(written, {("1", 2): lost}) == ([1, 2], [])
 
 
-def test_split_consumed_lessons_keeps_partially_overlapped_lessons_active_without_error():
-    first = _taught(1, 1, date(2026, 9, 14))
-    second = replace(_taught(2, 1, date(2026, 9, 15)), slices=(ModuleSlice(2, 1, 60, 60),))
-
-    consumed, active = split_consumed_lessons([first, second], {1: {1: 90}}, ADJUSTED)
-
-    assert ([row.lesson_id for row in consumed], [row.lesson_id for row in active]) == (
-        [1],
-        [2],
-    )
-
-
-def test_split_consumed_lessons_does_not_over_advance_cursor_after_partial_overlap():
-    lesson1 = _taught(1, 1, date(2026, 9, 14))
-    lesson2 = replace(
-        _taught(2, 1, date(2026, 9, 15)),
-        slices=(ModuleSlice(2, 1, 60, 50),),
-        credit_minutes=50,
-    )
-
-    consumed, active = split_consumed_lessons([lesson1, lesson2], {1: {1: 50}}, ADJUSTED)
-
-    assert (consumed, active) == ((), (lesson1, lesson2))
-
-
-def test_only_hours_set_by_hand_after_a_lesson_stand_for_it():
+@pytest.mark.parametrize(
+    ("classes", "joint_minutes", "held"),
+    [
+        pytest.param((1, 2), 0, True, id="written-for-every-class"),
+        pytest.param((1,), 59, False, id="the-other-class-still-needs-the-hour"),
+        pytest.param((1,), 60, True, id="the-joint-progress-already-reaches-it"),
+    ],
+)
+def test_a_number_for_one_class_never_takes_the_joint_lesson_from_the_other(
+    classes, joint_minutes, held
+):
     lesson = _taught(1, 1, date(2026, 9, 14))
-    executed = {1: {1: 60}}
-    after = lesson.period.start_utc
-    before = after - timedelta(minutes=1)
+    unit = _assignment(class_ids=(1, 2))
+    hours = HandSetHours({(row, 1): lesson.period.end_utc for row in classes})
 
-    for adjusted_at in ({}, {1: before}, {2: after}):
-        assert split_consumed_lessons([lesson], executed, adjusted_at) == ((), (lesson,))
-    assert split_consumed_lessons([lesson], executed, {1: after}) == ((lesson,), ())
+    consumed, _active = split_consumed_lessons([lesson], {1: unit}, {1: {1: joint_minutes}}, hours)
+
+    assert bool(consumed) is held
+
+
+def test_a_lesson_that_overflows_to_the_next_module_is_held_by_its_hours():
+    unit = _assignment(modules=(ModuleRequirement(1, 1, 60), ModuleRequirement(2, 2, 600)))
+    lesson = _taught(1, 1, date(2026, 9, 14))
+    hours = HandSetHours({(unit.class_ids[0], 2): lesson.period.end_utc})
+
+    assert split_consumed_lessons([lesson], {1: unit}, {1: {1: 60}}, hours) == ((lesson,), ())
+    assert split_consumed_lessons([lesson], {1: unit}, {1: {}}, hours) == ((), (lesson,))
 
 
 def test_split_uncredited_lessons_sends_partial_room_overflow_in_closed_assignment_to_uncredited():

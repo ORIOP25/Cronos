@@ -80,6 +80,34 @@ def _claim_group(snapshot: PlanningSnapshot, claim_id: int) -> tuple[int, int]:
     return unit_id, class_id
 
 
+def _held_debt(snapshot: PlanningSnapshot) -> Counter[int]:
+    """The minutes that each claim already recovers on protected lessons."""
+    protected_ids = {lesson.lesson_id for lesson in snapshot.protected_lessons}
+    held: Counter[int] = Counter()
+    for row in snapshot.reservations:
+        if row.version_id == snapshot.active_version_id and row.lesson_id in protected_ids:
+            held[row.claim_id] += row.minutes
+    return held
+
+
+def _unreservable_debt(snapshot: PlanningSnapshot) -> dict[tuple[int, int], int]:
+    """The open debt of each (unit, class) beyond what the search can still recover."""
+    if snapshot.active_version_id is None or not snapshot.open_debt_minutes:
+        return {}
+    held_by_claim = _held_debt(snapshot)
+    owed: Counter[tuple[int, int]] = Counter()
+    held: Counter[tuple[int, int]] = Counter()
+    for claim_id, minutes in snapshot.open_debt_minutes.items():
+        group = _claim_group(snapshot, claim_id)
+        owed[group] += minutes
+        held[group] += held_by_claim[claim_id]
+    beyond = {
+        group: minutes - residual_minutes(snapshot, group[0]) - held[group]
+        for group, minutes in owed.items()
+    }
+    return {group: minutes for group, minutes in beyond.items() if minutes > 0}
+
+
 def unreservable_debt_assignments(snapshot: PlanningSnapshot) -> tuple[int, ...]:
     """Units whose open debt cannot be reserved on the lessons the search still places.
 
@@ -88,28 +116,31 @@ def unreservable_debt_assignments(snapshot: PlanningSnapshot) -> tuple[int, ...]
     claims already hold as committed reservations on protected lessons. It does
     not choose lessons, so a unit that passes can still fail the allocation.
     """
-    if snapshot.active_version_id is None or not snapshot.open_debt_minutes:
-        return ()
-    protected_ids = {lesson.lesson_id for lesson in snapshot.protected_lessons}
-    held_by_claim: Counter[int] = Counter()
-    for row in snapshot.reservations:
-        if row.version_id == snapshot.active_version_id and row.lesson_id in protected_ids:
-            held_by_claim[row.claim_id] += row.minutes
-    owed: Counter[tuple[int, int]] = Counter()
-    held: Counter[tuple[int, int]] = Counter()
-    for claim_id, minutes in snapshot.open_debt_minutes.items():
-        group = _claim_group(snapshot, claim_id)
-        owed[group] += minutes
-        held[group] += held_by_claim[claim_id]
-    return tuple(
-        sorted(
-            {
-                unit_id
-                for (unit_id, class_id), minutes in owed.items()
-                if minutes > residual_minutes(snapshot, unit_id) + held[(unit_id, class_id)]
-            }
-        )
-    )
+    return tuple(sorted({unit_id for unit_id, _class_id in _unreservable_debt(snapshot)}))
+
+
+def debt_after_substitutions(
+    snapshot: PlanningSnapshot,
+    planned: Mapping[tuple[int, int], int],
+    claim_order: Iterable[int],
+) -> dict[int, int]:
+    """The open debt without what the planned substitutions of each (unit, class) will pay.
+
+    Their hours already left the residual, and the credit of a substitution settles the
+    oldest debt of its subject, so ``claim_order`` lists the claims oldest first. Only the
+    debt that no lesson can recover is taken off.
+    """
+    debt = dict(snapshot.open_debt_minutes)
+    claim_order = tuple(claim_order)
+    held = _held_debt(snapshot)
+    for group, beyond in _unreservable_debt(snapshot).items():
+        left = min(beyond, planned.get(group, 0))
+        for claim_id in claim_order:
+            if _claim_group(snapshot, claim_id) == group:
+                paid = min(left, max(0, debt[claim_id] - held[claim_id]))
+                debt[claim_id] -= paid
+                left -= paid
+    return debt
 
 
 def _overlaps(period: Period, other: Period) -> bool:

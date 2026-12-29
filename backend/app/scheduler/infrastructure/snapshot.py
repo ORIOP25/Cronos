@@ -60,7 +60,11 @@ from app.scheduler.domain.candidate import (
     split_uncredited_lessons,
 )
 from app.scheduler.domain.candidate_validation import concentration_pairs, local_interval
-from app.scheduler.domain.capacity import is_released_from_window, unreservable_debt_assignments
+from app.scheduler.domain.capacity import (
+    debt_after_substitutions,
+    is_released_from_window,
+    unreservable_debt_assignments,
+)
 from app.scheduler.domain.day_swap import (
     DaySwap,
     relocate_swapped_lessons,
@@ -79,6 +83,7 @@ from app.scheduler.domain.group_slots import (
     plan_groups,
 )
 from app.scheduler.domain.manual_edit import Occupied
+from app.scheduler.domain.planned_credit import HandSetHours
 from app.scheduler.domain.priorities import school_priority_weights
 from app.scheduler.domain.projection import (
     FutureLesson,
@@ -97,6 +102,7 @@ from app.scheduler.domain.role_capacity import (
 )
 from app.scheduler.domain.room_eligibility import assess_room_eligibility
 from app.scheduler.domain.rule_primitives import GroupLesson, SchoolRuleSet
+from app.scheduler.domain.rule_shortfalls import ScheduleException
 from app.scheduler.domain.school_rules import RuleKind, TargetKind
 from app.scheduler.domain.serialization import payload_digest, period_to_dict, snapshot_to_dict
 from app.scheduler.domain.teacher_limits import remaining_limits
@@ -119,8 +125,9 @@ from app.scheduler.infrastructure.models import (
     SchedulerRecoveryReservationV1,
     SchedulerVersionV1,
 )
+from app.scheduler.infrastructure.operations import substitution_left_to_add
 from app.scheduler.infrastructure.progress import (
-    load_manual_adjustments,
+    load_hand_set_hours,
     load_open_debt,
     load_planning_requirements,
 )
@@ -200,7 +207,10 @@ class SnapshotBundle:
     accounting_classes: Mapping[int, int] = field(default_factory=dict)
     base_lesson_classes: Mapping[int, Mapping[int, int]] = field(default_factory=dict)
     # Last adjustment by hand, per unit. Outside the snapshot and the digest.
-    adjusted_at: Mapping[int, datetime] = field(default_factory=dict)
+    hand_set: HandSetHours = HandSetHours()
+    # Published lessons that stay in the protected days with no hours left for them.
+    extra_lessons: tuple[ScheduleException, ...] = ()
+    extra_lesson_ids: frozenset[int] = frozenset()
     # One code per past lesson kept as history without credit. Outside the
     # snapshot, so the digest of a school without such lessons stays unchanged.
     warnings: tuple[str, ...] = ()
@@ -376,8 +386,9 @@ async def load_snapshot(
             row for row in published_groups if row.period.school_date in scope.dates
         )
         group_lessons = published_groups
+    hand_set = await load_hand_set_hours(db, organization_id, year.id)
     operational_unavailable, operational_demand = await _load_operational_reservations(
-        db, organization_id, year.id, year.timezone
+        db, organization_id, year.id, year.timezone, hand_set
     )
     executed = _apply_operational_demand(executed, requirements, operational_demand)
     groups = await _load_joint_groups(
@@ -399,9 +410,6 @@ async def load_snapshot(
     unit_accounting = {
         unit_id: tuple(payers) for unit_id, payers in unit_plan.accounting_assignments.items()
     }
-    adjusted_at = _unit_adjustments(
-        await load_manual_adjustments(db, organization_id, year.id), domain_assignments
-    )
     inactive_teacher_ids = await _load_inactive_teacher_ids(
         db,
         organization_id,
@@ -518,7 +526,7 @@ async def load_snapshot(
     # lose future days to a window that protects nothing.
     protected_dates = (
         _stability_protected_dates(
-            year, calendar, school_today, await _stability_window(db, organization_id)
+            year, calendar, school_today, await stability_window(db, organization_id)
         )
         if active_version is not None
         else frozenset()
@@ -572,7 +580,8 @@ async def load_snapshot(
         teacher_meetings=loaded.teacher_meetings,
         school_rules=rule_effects.school_rules,
     )
-    loaded_lessons = await _load_baseline(
+    load_lessons = partial(
+        _load_baseline,
         db,
         organization_id,
         year.id,
@@ -582,7 +591,7 @@ async def load_snapshot(
         protected_dates=protected_dates,
         assignments={row.assignment_id: row for row in domain_assignments},
         executed=executed,
-        adjusted_at=adjusted_at,
+        hand_set=hand_set,
         unit_keys=unit_plan.unit_ids,
         class_ids_by_unit=class_ids_by_unit,
         accounting_classes=accounting_classes,
@@ -608,6 +617,13 @@ async def load_snapshot(
             )
         ),
     )
+    loaded_lessons = await load_lessons()
+    while loaded_lessons.beyond_plan:
+        # A lesson with no hours left is given all the same, like one already in history:
+        # read again, so that every rule of the day and of the week counts it.
+        loaded_lessons = await load_lessons(
+            extra_ids=loaded_lessons.extra_ids | loaded_lessons.beyond_plan
+        )
     baseline_lessons = loaded_lessons.baseline
     shared_room_ids = loaded_lessons.shared_room_ids
     open_reservations = [row for row in loaded_lessons.reservations if row.claim_id in open_debt]
@@ -659,6 +675,17 @@ async def load_snapshot(
         snapshot, needs, calendar.periods, published=published_groups, chosen=group_lessons
     )
     unreservable = unreservable_debt_assignments(snapshot) if scope is None else ()
+    if unreservable and operational_demand:
+        # ponytail: two units of one class subject read the same substitutions.
+        planned: Counter[tuple[int, int]] = Counter()
+        for unit_id in unreservable:
+            for payer in unit_accounting[unit_id]:
+                minutes = sum(operational_demand.get(payer, {}).values())
+                planned[unit_id, accounting_classes[payer]] += minutes
+        snapshot = replace(
+            snapshot, open_debt_minutes=debt_after_substitutions(snapshot, planned, open_debt)
+        )
+        unreservable = unreservable_debt_assignments(snapshot)
     if unreservable:
         raise SnapshotConfigurationError(
             "DEBT_EXCEEDS_RECOVERY_CAPACITY",
@@ -703,7 +730,11 @@ async def load_snapshot(
         unit_keys=MappingProxyType(dict(unit_plan.unit_ids)),
         unit_accounting=MappingProxyType(dict(unit_accounting)),
         accounting_classes=MappingProxyType(dict(accounting_classes)),
-        adjusted_at=MappingProxyType(adjusted_at),
+        hand_set=hand_set,
+        extra_lessons=await _extra_lessons(
+            db, organization_id, loaded_lessons.extra, domain_assignments
+        ),
+        extra_lesson_ids=loaded_lessons.extra_ids,
         base_lesson_classes=MappingProxyType(
             {
                 identity: MappingProxyType(dict(rows))
@@ -927,6 +958,7 @@ async def _load_operational_reservations(
     organization_id: int,
     school_year_id: int,
     timezone_name: str,
+    hand_set: HandSetHours,
 ) -> tuple[list[Unavailability], dict[int, dict[int, int]]]:
     """Pending active v1 substitute blocks as physical reservations and planned demand.
 
@@ -943,6 +975,7 @@ async def _load_operational_reservations(
                 models.Timeslot.start_time,
                 models.Timeslot.end_time,
                 SchedulerLessonV1.credit_minutes,
+                SchedulerLessonV1.ends_at,
             )
             .join(
                 SchedulerLessonLogV1,
@@ -978,7 +1011,7 @@ async def _load_operational_reservations(
     ).all()
     unavailable: list[Unavailability] = []
     demand: dict[int, dict[int, int]] = defaultdict(dict)
-    for block, start_time, end_time, credit_minutes in rows:
+    for block, start_time, end_time, credit_minutes, ends_at in rows:
         period = normalize_period(block.date, start_time, end_time, timezone_name)
         for resource_type, resource_id in (
             (UnavailableResource.TEACHER, block.teacher_id),
@@ -989,6 +1022,8 @@ async def _load_operational_reservations(
                 unavailable.append(Unavailability(resource_type, int(resource_id), period))
         assignment_id = block.substitute_curricular_assignment_id
         if assignment_id is None or block.module_id is None:
+            continue
+        if substitution_left_to_add(hand_set, block, (), ends_at) == ():
             continue
         demand[assignment_id][block.module_id] = (
             demand[assignment_id].get(block.module_id, 0) + credit_minutes
@@ -1102,21 +1137,6 @@ def _apply_operational_demand(
                 left -= taken
         result[assignment_id] = progress_after(ordered, progress, left)
     return result
-
-
-def _unit_adjustments(
-    by_subject: Mapping[tuple[int, int], datetime], units: Sequence[Assignment]
-) -> dict[int, datetime]:
-    """The last adjustment by hand of each unit, in any of its classes."""
-    moments = {
-        unit.assignment_id: [
-            by_subject[class_id, unit.subject_id]
-            for class_id in unit.class_ids
-            if (class_id, unit.subject_id) in by_subject
-        ]
-        for unit in units
-    }
-    return {unit_id: max(rows) for unit_id, rows in moments.items() if rows}
 
 
 async def _load_grid_settings(
@@ -1263,7 +1283,7 @@ async def _load_teacher_presence(
     )
 
 
-async def _stability_window(db: AsyncSession, organization_id: int) -> int:
+async def stability_window(db: AsyncSession, organization_id: int) -> int:
     settings = await db.scalar(
         select(models.OrganizationSettings).where(
             models.OrganizationSettings.organization_id == organization_id
@@ -2661,6 +2681,10 @@ class _Baseline(NamedTuple):
     school_rules: SchoolRuleSet | None = None
     shared_room_ids: frozenset[int] = frozenset()
     outside_plan: tuple[Occupied, ...] = ()
+    # The lessons found to have no hours left, when the caller has to read again.
+    beyond_plan: frozenset[int] = frozenset()
+    extra_ids: frozenset[int] = frozenset()
+    extra: tuple[ScheduledLesson, ...] = ()
 
 
 async def _load_baseline(
@@ -2674,7 +2698,8 @@ async def _load_baseline(
     protected_dates: frozenset[date],
     assignments: Mapping[int, Assignment] | None = None,
     executed: Mapping[int, Mapping[int, int]] | None = None,
-    adjusted_at: Mapping[int, datetime] = MappingProxyType({}),
+    hand_set: HandSetHours,
+    extra_ids: frozenset[int] = frozenset(),
     unit_keys: Mapping[str, int] | None = None,
     class_ids_by_unit: Mapping[int, tuple[int, ...]] | None = None,
     accounting_classes: Mapping[int, int] | None = None,
@@ -2748,9 +2773,10 @@ async def _load_baseline(
             (*baseline, *retired),
             assignments,
             executed,
-            adjusted_at,
+            hand_set,
             now_utc=now_utc,
             retired_ids=unresolved,
+            extra_ids=extra_ids,
         )
         limits = school_rules.teacher_limits if school_rules else ()
         hours = school_rules.class_hours if school_rules else None
@@ -2868,8 +2894,19 @@ async def _load_baseline(
                 ),
             )
         if only is None:
+            baseline = keep(baseline)
+            # ponytail: a lesson that a day swap moves here still refuses the generation.
+            beyond_plan = _lessons_beyond_plan(
+                [row for row in baseline if row.lesson_id not in relocated_from],
+                assignments,
+                executed,
+                now_utc=now_utc,
+                protected_dates=protected_dates,
+            )
+            if beyond_plan:
+                return _Baseline(beyond_plan=beyond_plan, extra_ids=extra_ids)
             baseline = _reproject_baseline(
-                keep(baseline),
+                baseline,
                 assignments,
                 executed,
                 now_utc=now_utc,
@@ -2940,6 +2977,8 @@ async def _load_baseline(
         swap_gaps=opened_gaps,
         school_rules=school_rules,
         shared_room_ids=shared_room_ids,
+        extra_ids=extra_ids,
+        extra=tuple(row for row in version_lessons.lessons if row.lesson_id in extra_ids),
         outside_plan=(
             () if only is None else _outside_plan(version_lessons, baseline, assignments or {})
         ),
@@ -3121,10 +3160,11 @@ async def split_version_history(
     lessons: Sequence[ScheduledLesson],
     assignments: Mapping[int, Assignment],
     executed: Mapping[int, Mapping[int, int]],
-    adjusted_at: Mapping[int, datetime],
+    hand_set: HandSetHours,
     *,
     now_utc: datetime,
     retired_ids: Set[int] = frozenset(),
+    extra_ids: Set[int] = frozenset(),
 ) -> tuple[tuple[ScheduledLesson, ...], tuple[ScheduledLesson, ...]]:
     """Separate logged history, including missed lessons, from planned credit.
 
@@ -3139,9 +3179,10 @@ async def split_version_history(
         lessons,
         assignments,
         executed,
-        adjusted_at,
+        hand_set,
         now_utc=now_utc,
         retired_ids=retired_ids,
+        extra_ids=extra_ids,
     )
     return history, rest
 
@@ -3154,17 +3195,19 @@ async def _split_version_history(
     lessons: Sequence[ScheduledLesson],
     assignments: Mapping[int, Assignment],
     executed: Mapping[int, Mapping[int, int]],
-    adjusted_at: Mapping[int, datetime],
+    hand_set: HandSetHours,
     *,
     now_utc: datetime,
     retired_ids: Set[int],
+    extra_ids: Set[int],
 ) -> tuple[tuple[ScheduledLesson, ...], tuple[ScheduledLesson, ...], int]:
     """``(history, plannable, uncredited)``: the third value counts lessons kept without credit.
 
     A retired lesson belongs to no unit (its assignment left the plan). Logged,
     it is history; unlogged and past, it is history without credit; unlogged and
     ahead, it is released. A past unlogged lesson beyond the room left in its
-    curriculum is history without credit as well (F1-W22).
+    curriculum is history without credit as well (F1-W22), and so is a lesson of the
+    protected days with no hours left for it (``extra_ids``).
     """
     logged = await _logged_stable_keys(db, organization_id, school_year_id, version)
     retired = tuple(row for row in lessons if row.lesson_id in retired_ids)
@@ -3172,8 +3215,10 @@ async def _split_version_history(
     history = tuple(row for row in planned if str(row.lesson_id) in logged)
     unlogged = tuple(row for row in planned if str(row.lesson_id) not in logged)
     past = tuple(row for row in unlogged if row.period.start_utc <= now_utc)
-    future = tuple(row for row in unlogged if row.period.start_utc > now_utc)
-    consumed, protected = split_consumed_lessons(past, executed, adjusted_at)
+    ahead = tuple(row for row in unlogged if row.period.start_utc > now_utc)
+    extra = tuple(row for row in ahead if row.lesson_id in extra_ids)
+    future = tuple(row for row in ahead if row.lesson_id not in extra_ids)
+    consumed, protected = split_consumed_lessons(past, assignments, executed, hand_set)
     protected, uncredited = split_uncredited_lessons(protected, assignments, executed)
     retired_history = tuple(
         row for row in retired if str(row.lesson_id) in logged or row.period.start_utc <= now_utc
@@ -3185,7 +3230,7 @@ async def _split_version_history(
     # Hours set by hand change future demand. A hypothetical future lesson
     # covered by those minutes was never operational history.
     return (
-        (*history, *consumed, *uncredited, *retired_history),
+        (*history, *consumed, *uncredited, *extra, *retired_history),
         (*protected, *future),
         len(without_credit),
     )
@@ -3224,6 +3269,86 @@ def _without_released_lessons(
     )
 
 
+def _curriculum_changed(lessons: Sequence[ScheduledLesson], assignment: Assignment) -> bool:
+    """Whether a lesson was planned for a module that left the selection or got shorter."""
+    planning = {module.module_id: module.required_minutes for module in assignment.modules}
+    return any(
+        slice_.module_id not in planning
+        or slice_.offset_minutes + slice_.credit_minutes > planning[slice_.module_id]
+        for row in lessons
+        for slice_ in row.slices
+    )
+
+
+def _lessons_beyond_plan(
+    lessons: Sequence[ScheduledLesson],
+    assignments: Mapping[int, Assignment],
+    executed: Mapping[int, Mapping[int, int]],
+    *,
+    now_utc: datetime,
+    protected_dates: frozenset[date],
+) -> frozenset[int]:
+    """Lessons of the protected days that find no hours left in their subject.
+
+    A substitution planned or given with the last hours of a subject leaves its published
+    lessons without any. They stay in the timetable and count no hours, oldest first.
+    """
+    by_assignment: dict[int, list[ScheduledLesson]] = defaultdict(list)
+    for lesson in lessons:
+        by_assignment[lesson.assignment_id].append(lesson)
+    beyond: set[int] = set()
+    for identity, rows in by_assignment.items():
+        assignment = assignments[identity]
+        room = sum(module.required_minutes for module in assignment.modules) - sum(
+            executed.get(identity, {}).values()
+        )
+        changed = _curriculum_changed(rows, assignment)
+        for row in sorted(
+            rows, key=lambda row: (row.period.school_date, row.period.start_utc, row.lesson_id)
+        ):
+            started = row.period.start_utc <= now_utc
+            if not started and (changed or row.period.school_date not in protected_dates):
+                continue
+            if not started and row.credit_minutes > room:
+                beyond.add(row.lesson_id)
+                continue
+            room -= row.credit_minutes
+    return frozenset(beyond)
+
+
+async def _extra_lessons(
+    db: AsyncSession,
+    organization_id: int,
+    lessons: Sequence[ScheduledLesson],
+    units: Sequence[Assignment],
+) -> tuple[ScheduleException, ...]:
+    """One line for each class of each lesson that stays with no hours left for it."""
+    if not lessons:
+        return ()
+    by_id = {unit.assignment_id: unit for unit in units}
+    names = dict(
+        (
+            await db.execute(
+                select(models.Subject.id, models.Subject.name).where(
+                    models.Subject.organization_id == organization_id,
+                    models.Subject.id.in_({by_id[row.assignment_id].subject_id for row in lessons}),
+                )
+            )
+        ).all()
+    )
+    return tuple(
+        ScheduleException(
+            "EXTRA_LESSON",
+            class_id,
+            row.period.school_date,
+            row.credit_minutes,
+            names.get(by_id[row.assignment_id].subject_id),
+        )
+        for row in sorted(lessons, key=lambda row: (row.period.start_utc, row.lesson_id))
+        for class_id in by_id[row.assignment_id].class_ids
+    )
+
+
 def _reproject_baseline(
     lessons: Sequence[ScheduledLesson],
     assignments: Mapping[int, Assignment],
@@ -3256,14 +3381,7 @@ def _reproject_baseline(
         ordered = sorted(
             rows, key=lambda row: (row.period.school_date, row.period.start_utc, row.lesson_id)
         )
-        planning = {module.module_id: module for module in assignment.modules}
-        changed = any(
-            slice_.module_id not in planning
-            or slice_.offset_minutes + slice_.credit_minutes
-            > planning[slice_.module_id].required_minutes
-            for row in ordered
-            for slice_ in row.slices
-        )
+        changed = _curriculum_changed(ordered, assignment)
         releasable = [
             row
             for row in ordered

@@ -43,6 +43,7 @@ const RULE_CAUSE_ADVICE = {
   CLASS_LUNCH: `. Reveja os turnos de almoço ${CLASS_HOURS_PLACE}.`,
 }
 const EXCEPTION_LABELS = { SHORT_DAY: 'Dia curto', SWAP_GAP: 'Furo aberto por uma troca de dia' }
+const EXTRA_LESSON_REASON = 'as horas da disciplina já estão todas ocupadas. A aula mantém-se'
 
 const pastLessonsWithoutCreditLabel = (count) => (count === 1
   ? 'Uma aula passada sem registo ficou no histórico e não conta horas.'
@@ -444,6 +445,10 @@ function exceptionText(row, classNames) {
     const hours = `${exceptionHours(row.minutes)} ${row.minutes === 60 ? 'seguida' : 'seguidas'}`
     const subject = row.subject_name ? ` de ${row.subject_name}` : ''
     return `${className}, ${longDay.format(new Date(`${row.day}T12:00:00`))}: ${hours}${subject}, menos do que o mínimo do bloco`
+  }
+  if (row.kind === 'EXTRA_LESSON') {
+    const subject = row.subject_name ? ` de ${row.subject_name}` : ''
+    return `${className}, ${longDay.format(new Date(`${row.day}T12:00:00`))}: ${exceptionHours(row.minutes)} a mais${subject}, ${EXTRA_LESSON_REASON}`
   }
   return [className, formatDate(row.day), `${EXCEPTION_LABELS[row.kind] ?? 'Exceção'}: ${exceptionHours(row.minutes)}`].join(' · ')
 }
