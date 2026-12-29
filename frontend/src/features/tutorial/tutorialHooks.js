@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { useOrganization, useUser } from '@clerk/react'
 import {
   TUTORIAL_STEPS,
@@ -16,7 +16,6 @@ import {
   loadTutorialState,
   saveTutorialState,
 } from './tutorialStorage'
-import { createTutorialScenario } from './tutorialScenario'
 
 function getStorage() {
   return globalThis.localStorage
@@ -61,7 +60,6 @@ export function useTutorialSimulation({ orgId, userId } = {}) {
   const currentStep = TUTORIAL_STEPS[currentStepIndex] || TUTORIAL_STEPS[0]
   const completed = isTutorialComplete(state)
   const progressPercent = getTutorialProgressPercent(state)
-  const scenario = useMemo(() => createTutorialScenario(currentStep.id), [currentStep.id])
 
   const persist = useCallback((nextState) => {
     const result = saveTutorialState(getStorage(), storageKey, nextState)
@@ -157,8 +155,6 @@ export function useTutorialSimulation({ orgId, userId } = {}) {
     progressPercent,
     completedStepIds: deriveCompletedStepIds(state),
     completed,
-    scenario,
-    simulationData: scenario,
     startTutorial,
     openTutorial,
     advanceTutorial,

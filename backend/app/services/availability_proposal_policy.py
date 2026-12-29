@@ -14,12 +14,13 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 
+from app.core.text import fold_text
 from app.scheduler.domain.availability_marks import (
     ADDITIONAL_SCORE,
     LESSONS_SCORE,
     ROLES_SCORE,
 )
-from app.services.bulk_import_policy import BulkImportIssue, fold_text
+from app.services.bulk_import_policy import BulkImportIssue
 
 PROPOSALS_SHEET = "PROPOSTAS"
 RESOURCE = PROPOSALS_SHEET

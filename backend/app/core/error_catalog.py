@@ -146,9 +146,6 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     "request_body_too_large": {
         "message": "O pedido excede o limite permitido.",
     },
-    "preflight_failed": {
-        "message": "Não é possível iniciar a geração. Reveja os bloqueios indicados.",
-    },
     "TEACHER_PRESENCE_IMPOSSIBLE": {
         "message": (
             "O mínimo de presença de um professor não cabe em nenhum dia disponível. "
@@ -165,14 +162,8 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
         "message": "Não foi possível iniciar a geração do horário. Tente novamente.",
         "retryable": True,
     },
-    "generation_selection_failed": {
-        "message": "Não foi possível preparar a geração do horário. Reveja a configuração.",
-    },
     "scheduler_state_not_configured": {
         "message": "A configuração do horário ainda não está completa.",
-    },
-    "no_operational_trigger": {
-        "message": "Não há alterações que exijam uma nova geração neste momento.",
     },
     "pending_draft_replacement_required": {
         "message": "Já existe um rascunho pendente. Confirme a substituição para continuar.",
@@ -236,9 +227,6 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     },
     "ACTIVE_ORGANIZATION_ACCESS_DENIED": {
         "message": "Não tem acesso à organização selecionada.",
-    },
-    "scheduler_state_invalid": {
-        "message": "O estado da configuração do horário precisa de ser revisto.",
     },
     "CANCELED": {
         "message": "A geração foi cancelada. Pode iniciar uma nova geração.",

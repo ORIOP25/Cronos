@@ -1,11 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useOrganization, useAuth } from '@clerk/react'
 import { useApiClient } from '../../ApiClientContext'
-import { invalidateOrgQueries, orgQueryKey } from '../queryKeys'
-
-const DYNAMIC_OPTS = {
-  staleTime: 1000 * 60 * 5,
-}
+import { DYNAMIC_OPTS, invalidateOrgQueries, orgQueryKey } from '../queryKeys'
 
 export function invalidatePreparationQueries(queryClient, orgId) {
   return invalidateOrgQueries(queryClient, orgId, [

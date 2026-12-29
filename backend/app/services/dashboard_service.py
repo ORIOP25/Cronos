@@ -132,7 +132,7 @@ def get_dashboard_summary_sync(
 
     # Modo Operacional
     alerts, resources, _, _ = _get_overview(db, organization_id, today)
-    schedule_health = _get_schedule_health(db, organization_id, today)
+    schedule_health = _get_v1_schedule_health(db, organization_id, today)
     class_progress = _get_class_progress(db, organization_id)
     if debt_summary is None:
         raise ValueError("Operational dashboard requires canonical v1 debt summary")
@@ -508,14 +508,6 @@ def _get_overview(
         row[0],
         row[1],
     )
-
-
-def _get_schedule_health(
-    db: Session,
-    organization_id: int,
-    today: date,
-) -> schemas.ScheduleHealthWidget | None:
-    return _get_v1_schedule_health(db, organization_id, today)
 
 
 def _get_v1_schedule_health(

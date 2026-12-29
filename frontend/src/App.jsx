@@ -35,6 +35,7 @@ const Guide = lazy(() => import('./pages/Guide'))
 const PublicTimetable = lazy(() => import('./pages/PublicTimetable'))
 const FreeRooms = lazy(() => import('./pages/FreeRooms'))
 const LegalDocumentLayout = lazy(() => import('./features/legal/LegalDocumentLayout.jsx'))
+const DefaultLayout = lazy(() => import('./components/DefaultLayout'))
 
 const MarketingLayout = lazy(() => import('./features/marketing/components/layout/MarketingLayout.jsx'))
 const HomePage = lazy(() => import('./pages/marketing/HomePage.jsx'))
@@ -44,7 +45,6 @@ const AboutPage = lazy(() => import('./pages/marketing/AboutPage.jsx'))
 const HelpPage = lazy(() => import('./pages/marketing/HelpPage.jsx'))
 const ContactPage = lazy(() => import('./pages/marketing/ContactPage.jsx'))
 
-import DefaultLayout from './components/DefaultLayout'
 import { ROUTE_MY_SCHEDULES } from './roleAccess'
 import { PageLoader, RequireAdmin, RequireFoundationAdmin, RequireAuth, RequireGuide, RequireTeacher } from './routeGuards'
 import { clearStorageKeys } from './utils/expiringStorage'

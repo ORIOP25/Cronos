@@ -144,7 +144,7 @@ export function renderMarketingPage(html, metadata, marketingCssHref) {
   return addMarketingStylesheet(rendered, marketingCssHref)
 }
 
-export function resolveMarketingStylesheet(manifest) {
+function resolveMarketingStylesheet(manifest) {
   const entry = Object.entries(manifest).find(([key, value]) => key === 'src/features/marketing/components/layout/MarketingLayout.jsx' || value?.src === 'src/features/marketing/components/layout/MarketingLayout.jsx')?.[1]
   const stylesheet = entry?.css?.find((href) => /^assets\/[^/]+-[a-z0-9]+\.css$/i.test(href))
   if (!stylesheet) throw new Error('Vite manifest is missing the hashed MarketingLayout stylesheet.')
@@ -252,7 +252,7 @@ function validateGeneratedRoutes(generatedPages) {
   }
 }
 
-export async function buildMarketingPages(distDirectory = defaultDistDirectory) {
+async function buildMarketingPages(distDirectory = defaultDistDirectory) {
   validateMetadataCatalog()
   const indexPath = join(distDirectory, 'index.html')
   const applicationShell = validateApplicationShell(await readFile(indexPath, 'utf8'))
@@ -283,8 +283,6 @@ export async function buildMarketingPages(distDirectory = defaultDistDirectory) 
 
   validateGeneratedRoutes(generatedPages)
 }
-
-export { organizationJsonLd }
 
 const invokedScript = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
 if (invokedScript) {

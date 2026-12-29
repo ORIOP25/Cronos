@@ -44,7 +44,7 @@ const labelOf = (labels, code) => (
 )
 
 export const reasonLabel = (code) => labelOf(REASON_LABELS, code)
-export const noticeLabel = (code) => labelOf(NOTICE_LABELS, code)
+const noticeLabel = (code) => labelOf(NOTICE_LABELS, code)
 /** The notices of one place in one sentence: "Muda de sala, abre um furo". */
 export const noticesText = (codes) => (codes ?? []).map((code, index) => (
   index === 0 ? noticeLabel(code) : lowerFirst(noticeLabel(code))

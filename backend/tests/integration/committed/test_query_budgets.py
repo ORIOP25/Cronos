@@ -21,6 +21,7 @@ from app.services import (
     member_service,
     room_service,
     room_type_service,
+    teacher_service,
 )
 from tests._support.db_fixtures import (
     TestingSessionLocal,
@@ -28,7 +29,14 @@ from tests._support.db_fixtures import (
     create_teacher_profile,
     get_school_room_type_id,
 )
-from tests._support.scheduler_v1 import add_lesson, add_version, lesson_interval, seed_v1_assignment
+from tests._support.scheduler_v1 import (
+    add_class_sharing_subject,
+    add_lesson,
+    add_version,
+    lesson_interval,
+    seed_generatable_school,
+    seed_v1_assignment,
+)
 
 
 @contextmanager
@@ -1294,3 +1302,51 @@ async def test_room_listing_statement_count_does_not_grow_with_home_classes(db_s
 
     assert alone == 1
     assert with_home_classes == alone
+
+
+async def test_teacher_progress_statement_count_does_not_grow_with_classes(db_session):
+    """GET /teachers/me/progress loads v1 progress once for every class of the teacher."""
+    seed = await seed_generatable_school(db_session)
+    teacher_id = seed.assignment.teacher_id
+    organization_id = seed.organization.id
+    module_minutes = seed.module.required_minutes
+    await record_execution(
+        db_session,
+        organization_id,
+        seed.year.id,
+        seed.assignment.id,
+        ExecutionEntry(
+            "teacher-progress:lesson",
+            1,
+            seed.membership.id,
+            "Confirmed",
+            (ModuleCredit(seed.module.id, 60),),
+            recorded_at=datetime(2026, 9, 22, 12, tzinfo=UTC),
+        ),
+        planning_relevant=False,
+    )
+    await db_session.commit()
+
+    async def count_statements() -> tuple[int, list[dict]]:
+        with _statement_counter(db_session) as statements:
+            result = await teacher_service.get_teacher_progress(
+                db_session, teacher_id, organization_id
+            )
+        return len(statements), result
+
+    one_class_count, one_class_result = await count_statements()
+
+    await add_class_sharing_subject(db_session, seed, name="B", module_minutes=100)
+    await add_class_sharing_subject(db_session, seed, name="C", module_minutes=100)
+    db_session.expire_all()
+    three_class_count, three_class_result = await count_statements()
+
+    assert [row["class_name"] for row in one_class_result] == ["A"]
+    assert [row["class_name"] for row in three_class_result] == ["A", "B", "C"]
+    assert one_class_result[0]["subjects"][0]["completed_hours"] == 1.0
+    for row in three_class_result:
+        module = row["subjects"][0]["modules"][0]
+        assert module["hours_total"] == module_minutes / 60
+        assert module["hours_completed"] == (1.0 if row["class_name"] == "A" else 0)
+        assert module["hours_debt"] == 0
+    assert three_class_count == one_class_count

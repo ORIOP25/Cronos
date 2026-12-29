@@ -23,7 +23,8 @@ export function useBulkRemoval(items, onDelete) {
     setPending(false)
     setFailures([])
   }
-  const available = items.filter((item) => selected.includes(item.id))
+  const selectionIds = new Set(selected)
+  const available = items.filter((item) => selectionIds.has(item.id))
   const toggle = (id) => setSelected((previous) => previous.includes(id) ? previous.filter((value) => value !== id) : [...previous, id])
   const toggleAll = () => setSelected(() => available.length === items.length ? [] : items.map((item) => item.id))
   const clearSelection = () => setSelected([])
@@ -44,7 +45,8 @@ export function useBulkRemoval(items, onDelete) {
       }
     }
     if (isCurrent()) {
-      setSelected((previous) => previous.filter((id) => !succeeded.includes(id)))
+      const succeededIds = new Set(succeeded)
+      setSelected((previous) => previous.filter((id) => !succeededIds.has(id)))
       setFailures(failed)
       setConfirming(false)
       setPending(false)

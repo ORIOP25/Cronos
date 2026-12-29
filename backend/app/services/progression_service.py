@@ -82,7 +82,10 @@ async def get_progression(
             is_estimate=True,
         )
     year_start = year.start_date.year
-    slots = await _load_slots(db, organization_id, resolved_today)
+    blocks = await _resolve_grid_blocks(
+        db, organization_id, school_today=resolved_today, pinned_version_id=None
+    )
+    slots = _slots_from_blocks(blocks)
     blocked_dates, class_blocked_dates = await _load_blocked_dates(db, organization_id, year_start)
     slot_ids = {slot.slot_id for slot in slots}
     class_impossible = await blank_slots_by_resource(
@@ -133,6 +136,7 @@ async def get_progression(
         organization_id,
         year,
         resolved_today,
+        blocks=blocks,
         teachers=teachers,
         links_by_class=links_by_class,
         class_impossible=class_impossible,
@@ -174,6 +178,7 @@ async def _rule_dated_slots(
     year: models.SchedulerSchoolYear,
     today: date,
     *,
+    blocks: list[models.Timeslot] | None = None,
     teachers: dict[int, TeacherRef],
     links_by_class: dict[int, tuple[ClassSubjectModules, ...]],
     class_impossible: dict[int, frozenset[int]],
@@ -187,9 +192,10 @@ async def _rule_dated_slots(
     rules = await load_school_rules(db, organization_id)
     if not rules:
         return {}, {}
-    blocks = await _resolve_grid_blocks(
-        db, organization_id, school_today=today, pinned_version_id=None
-    )
+    if blocks is None:
+        blocks = await _resolve_grid_blocks(
+            db, organization_id, school_today=today, pinned_version_id=None
+        )
     dates = tuple(
         grid_dates(
             max(today, year.start_date), year.hard_end_date, {row.day_of_week for row in blocks}
@@ -318,15 +324,7 @@ def _swapped_impossible(day_slots, day: date, source: date, weekly: frozenset[in
     )
 
 
-async def _load_slots(
-    db: AsyncSession, organization_id: int, school_today: date
-) -> tuple[Slot, ...]:
-    rows = await _resolve_grid_blocks(
-        db,
-        organization_id,
-        school_today=school_today,
-        pinned_version_id=None,
-    )
+def _slots_from_blocks(rows: list[models.Timeslot]) -> tuple[Slot, ...]:
     return tuple(
         Slot(
             slot_id=row.id,

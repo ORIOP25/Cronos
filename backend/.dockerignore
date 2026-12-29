@@ -10,3 +10,5 @@
 !scripts/seed_e2e_joint_history.py
 !scripts/__init__.py
 !scripts/privacy.py
+**/__pycache__
+**/*.pyc

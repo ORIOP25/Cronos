@@ -11,7 +11,7 @@ from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.operations import record_lesson_log
 from app.services.teacher_service import get_teacher_progress
 from tests._support.occurrences_v1 import _decide, _lessons, _occurrence, _school
-from tests._support.scheduler_v1 import seed_published_baseline
+from tests._support.scheduler_v1 import seed_generatable_school, seed_published_baseline
 
 pytestmark = pytest.mark.postgresql
 
@@ -61,3 +61,72 @@ async def test_teacher_progress_reads_v1_execution_and_open_debt(db_session, mon
         )
         == []
     )
+
+
+async def test_teacher_progress_keeps_the_legacy_ledger_for_classes_without_v1_assignments(
+    db_session,
+):
+    seed = await seed_generatable_school(db_session)
+    teacher_id = seed.assignment.teacher_id
+    organization_id = seed.organization.id
+    legacy_class = models.Class(
+        name="B",
+        size=20,
+        start_year=2026,
+        end_year=2029,
+        grade_level=10,
+        course_id=seed.course.id,
+        organization_id=organization_id,
+    )
+    db_session.add(legacy_class)
+    await db_session.flush()
+    legacy_link = models.ClassSubjectLink(
+        organization_id=organization_id,
+        class_id=legacy_class.id,
+        subject_id=seed.subject.id,
+        grade_level=legacy_class.grade_level,
+        teacher_id=teacher_id,
+    )
+    db_session.add(legacy_link)
+    await db_session.flush()
+    await db_session.execute(
+        models.class_subject_module.insert().values(
+            organization_id=organization_id,
+            class_subject_link_id=legacy_link.id,
+            module_id=seed.module.id,
+        )
+    )
+    db_session.add_all(
+        [
+            models.ProgressLedgerEntry(
+                organization_id=organization_id,
+                source_type="MANUAL_ADJUSTMENT",
+                source_id=seed.class_.id,
+                class_id=seed.class_.id,
+                module_id=seed.module.id,
+                completed_minutes_delta=600,
+                debt_minutes_delta=120,
+                idempotency_key="teacher-progress-v1-class-legacy",
+            ),
+            models.ProgressLedgerEntry(
+                organization_id=organization_id,
+                source_type="MANUAL_ADJUSTMENT",
+                source_id=legacy_class.id,
+                class_id=legacy_class.id,
+                module_id=seed.module.id,
+                completed_minutes_delta=30,
+                debt_minutes_delta=20,
+                idempotency_key="teacher-progress-legacy-class",
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    result = await get_teacher_progress(db_session, teacher_id, organization_id)
+
+    assert [row["class_name"] for row in result] == ["A", "B"]
+    v1_module = result[0]["subjects"][0]["modules"][0]
+    assert (v1_module["hours_completed"], v1_module["hours_debt"]) == (0, 0)
+    legacy_module = result[1]["subjects"][0]["modules"][0]
+    assert legacy_module["hours_completed"] == 0.5
+    assert legacy_module["hours_debt"] == round(20 / 60, 1)

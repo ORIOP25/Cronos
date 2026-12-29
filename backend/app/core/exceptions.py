@@ -86,9 +86,7 @@ def public_error_detail(
     }
 
 
-def status_code_for_kind(kind: str, code: str | None = None) -> int:
-    if code == "preflight_failed":
-        return 400
+def status_code_for_kind(kind: str) -> int:
     return {
         "bad_request": 400,
         "validation": 422,

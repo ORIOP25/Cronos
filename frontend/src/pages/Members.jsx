@@ -324,8 +324,14 @@ const Members = ({ readOnly = false, allowedActions }) => {
     })
   }, [data?.items, search, statusFilter])
 
-  const removableMembers = canCreate ? members.filter((member) => member.actions?.can_remove).map((member) => ({ ...member, name: member.organization_display_name })) : []
+  const removableMembers = useMemo(
+    () => (canCreate
+      ? members.filter((member) => member.actions?.can_remove).map((member) => ({ ...member, name: member.organization_display_name }))
+      : []),
+    [canCreate, members],
+  )
   const bulk = useBulkRemoval(removableMembers, (id) => removeMember.mutateAsync(id))
+  const selectedMemberIds = new Set(bulk.selected)
 
   const openModal = (member = null) => {
     if (member && !canUpdate) return
@@ -457,8 +463,8 @@ const Members = ({ readOnly = false, allowedActions }) => {
                 ? accessErrorMessages[member.access_error_category] || accessErrorMessages.unknown
                 : null
               return (
-                <tr key={member.id} className={bulk.selected.includes(member.id) ? 'bulk-selected' : undefined}>
-                  {canCreate && <td className="selection-column"><BulkSelectionCheckbox label={`Selecionar ${member.organization_display_name}`} checked={bulk.selected.includes(member.id)} onChange={() => bulk.toggle(member.id)} disabled={!member.actions?.can_remove || bulk.pending} /></td>}
+                <tr key={member.id} className={selectedMemberIds.has(member.id) ? 'bulk-selected' : undefined}>
+                  {canCreate && <td className="selection-column"><BulkSelectionCheckbox label={`Selecionar ${member.organization_display_name}`} checked={selectedMemberIds.has(member.id)} onChange={() => bulk.toggle(member.id)} disabled={!member.actions?.can_remove || bulk.pending} /></td>}
                   <td className="fw-semibold">{member.organization_display_name}</td>
                   <td>{member.email}</td>
                   <td>{member.process_number}</td>

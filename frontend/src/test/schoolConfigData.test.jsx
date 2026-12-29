@@ -3,6 +3,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetClerkState, setClerkState } from './setup'
 import { renderWithProviders } from './testUtils'
+import { ApiClientProvider } from '../ApiClientContext'
 import {
   useAvailabilityHeatmap,
   useCalendarEvents,
@@ -118,6 +119,24 @@ describe('school configuration data hooks', () => {
       expect(query.options.staleTime, String(query.queryKey)).toBe(300_000)
       expect(query.options.refetchOnWindowFocus, String(query.queryKey)).toBe(false)
     }
+  })
+
+  it('reads school configuration through the API client of the active context', async () => {
+    const contextClient = { get: vi.fn().mockResolvedValue([{ organization: 'context-org' }]) }
+    function ContextProbe() {
+      const calendar = useCalendarEvents()
+      return <output>{calendar.data?.[0]?.organization}</output>
+    }
+
+    renderWithProviders(
+      <ApiClientProvider client={contextClient}>
+        <ContextProbe />
+      </ApiClientProvider>,
+    )
+
+    expect(await screen.findByText('context-org')).toBeInTheDocument()
+    expect(contextClient.get).toHaveBeenCalledWith('/school/calendar-events/')
+    expect(apiClient.get).not.toHaveBeenCalled()
   })
 
   it('does not request organization data until an organization is active', async () => {

@@ -93,6 +93,8 @@ const SmartTable = ({
   const attemptScope = useAttemptScope()
   const bulkEnabled = allowDelete && typeof onDelete === 'function'
   const bulk = useBulkRemoval(bulkEnabled ? (data || []) : [], onDelete)
+  const selectedIds = new Set(bulk.selected)
+  const availableIds = new Set(bulk.available.map((item) => item.id))
 
   const handleDeleteConfirm = async () => {
     if (!deleteTarget || !onDelete) return
@@ -175,9 +177,9 @@ const SmartTable = ({
                 onKeyDown={isClickable ? (event) => activateRow(event, item) : undefined}
                 tabIndex={isClickable ? 0 : undefined}
                 aria-label={isClickable ? getRowLabel?.(item) : undefined}
-                className={`${isClickable ? 'zen-table-row-interactive' : ''} ${bulk.available.some((selected) => selected.id === item.id) ? 'bulk-selected' : ''}`.trim()}
+                className={`${isClickable ? 'zen-table-row-interactive' : ''} ${availableIds.has(item.id) ? 'bulk-selected' : ''}`.trim()}
               >
-                {bulkEnabled && <td className="selection-column"><BulkSelectionCheckbox label={`Selecionar ${getRowLabel?.(item) ?? item.name ?? item.id}`} checked={bulk.selected.includes(item.id)} onChange={() => bulk.toggle(item.id)} disabled={bulk.pending} /></td>}
+                {bulkEnabled && <td className="selection-column"><BulkSelectionCheckbox label={`Selecionar ${getRowLabel?.(item) ?? item.name ?? item.id}`} checked={selectedIds.has(item.id)} onChange={() => bulk.toggle(item.id)} disabled={bulk.pending} /></td>}
                 {columns.map((col) => (
                   <td key={col.key || col.label} data-label={col.label}>
                     {col.render ? col.render(item) : item[col.key]}
