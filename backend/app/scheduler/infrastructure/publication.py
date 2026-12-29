@@ -322,7 +322,7 @@ async def set_published_until(
         published_until=state.published_until,
         today=today,
     )
-    if published_until > dates.max_publish_date:
+    if published_until < year.start_date or published_until > dates.max_publish_date:
         raise PublicationError(
             "publication_date_out_of_range",
             DATE_OUT_OF_RANGE_DETAIL,

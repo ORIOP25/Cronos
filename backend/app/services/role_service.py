@@ -818,6 +818,8 @@ async def teacher_role_week(
     organization_id: int,
     teacher_id: int,
     week_start: date,
+    *,
+    max_date: date | None = None,
 ) -> schemas.TeacherRoleWeekRead:
     teacher = await _require_teacher(db, organization_id, teacher_id)
     week_start = week_start - timedelta(days=week_start.weekday())
@@ -899,6 +901,8 @@ async def teacher_role_week(
         )
 
     meetings = await _meetings_in_week(db, organization_id, teacher_id, week_start)
+    if max_date is not None:
+        meetings = [item for item in meetings if item[0].date <= max_date]
     meeting_entries = [
         schemas.TeacherRoleWeekEntry(
             kind="meeting",
@@ -940,6 +944,18 @@ async def teacher_role_week(
         )
         or []
     )
+    if max_date is not None:
+        lessons = [
+            lesson
+            for lesson in lessons
+            if (lesson.get("date") is None)
+            or (
+                lesson["date"]
+                if isinstance(lesson["date"], date)
+                else date.fromisoformat(str(lesson["date"]))
+            )
+            <= max_date
+        ]
     for lesson in lessons:
         info = lesson.get("timeslot") or {}
         lesson_start = _parse_hhmm(info.get("start_time"))

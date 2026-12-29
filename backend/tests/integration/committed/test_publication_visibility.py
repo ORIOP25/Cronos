@@ -526,6 +526,41 @@ async def test_r26_teacher_role_week_hides_unpublished_days_and_fixed_roles_stay
     assert {entry["day_of_week"] for entry in partial_entries} == {0, 1}
     assert all(entry["kind"] != "role" for entry in partial_entries)
 
+    # An unpublished Thursday meeting of the same role type must not shrink Mon-Wed flexible roles.
+    thursday_meeting = models.SchoolMeeting(
+        organization_id=org_id,
+        title="Reunião por publicar",
+        date=THURSDAY,
+        start_time=time(9),
+        end_time=time(10),
+        role_type_id=dt_type_id,
+        participant_mode="LISTED",
+    )
+    db_session.add(thursday_meeting)
+    await db_session.flush()
+    db_session.add(
+        models.SchoolMeetingTeacher(
+            organization_id=org_id,
+            meeting_id=thursday_meeting.id,
+            teacher_id=teacher_id,
+        )
+    )
+    # Give Tuesday an extra free slot so a flexible DT role fits inside Mon-Wed.
+    tuesday_late = models.Timeslot(
+        organization_id=org_id, day_of_week=1, start_time=time(10), end_time=time(11)
+    )
+    db_session.add(tuesday_late)
+    await db_session.commit()
+
+    teacher_split = await async_client.get(url, params=params, headers=_teacher("r26"))
+    assert teacher_split.status_code == 200, teacher_split.text
+    split_roles = [entry for entry in teacher_split.json()["entries"] if entry["kind"] == "role"]
+    assert [entry["day_of_week"] for entry in split_roles] == [1]
+    assert split_roles[0]["start_time"] == "10:00"
+    admin_split = await async_client.get(url, params=params, headers=_admin("r26"))
+    assert admin_split.status_code == 200, admin_split.text
+    assert all(entry["kind"] != "role" for entry in admin_split.json()["entries"])
+
 
 # ============================================================
 #  F6-R27 — free rooms on an unpublished day

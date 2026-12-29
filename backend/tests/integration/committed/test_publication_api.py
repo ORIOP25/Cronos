@@ -651,6 +651,14 @@ async def test_r60_before_the_year_nothing_is_published_and_proposal_starts_at_s
     assert payload["min_withdraw_date"] == "2027-08-22"
     assert payload["can_publish"] is True
 
+    too_early = await async_client.post(
+        f"{API}/scheduler/publication",
+        json={"published_until": "2027-08-25", "expected_published_until": None},
+        headers=headers,
+    )
+    assert too_early.status_code == 422, too_early.text
+    assert too_early.json()["detail"]["code"] == "publication_date_out_of_range"
+
     published = await async_client.post(
         f"{API}/scheduler/publication",
         json={"published_until": "2027-10-10", "expected_published_until": None},
