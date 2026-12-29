@@ -1185,6 +1185,65 @@ describe('WeekGrid create lesson on an empty hour', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
+  it('shows the reason below the grid and outside the horizontal scroll region', () => {
+    const { container } = render(
+      <WeekGrid
+        slots={[mondaySlot]}
+        isLoading={false}
+        weekStart="2099-01-05"
+        dayGrids={futureGrids}
+        onCreateLesson={vi.fn()}
+        createMode
+        weekOffers={weekOffers}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ver motivo, segunda 05, 11:00' }))
+    const scroll = container.querySelector('.week-grid-scroll')
+    const table = screen.getByRole('table', { name: /grelha semanal/i })
+    const reason = screen.getByRole('status')
+
+    expect(scroll).not.toContainElement(reason)
+    expect(table.compareDocumentPosition(reason) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('clears an open reason when the week offers change to another class in the same week', () => {
+    const { rerender } = render(
+      <WeekGrid
+        slots={[mondaySlot]}
+        isLoading={false}
+        weekStart="2099-01-05"
+        dayGrids={futureGrids}
+        onCreateLesson={vi.fn()}
+        createMode
+        weekOffers={weekOffers}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ver motivo, segunda 05, 11:00' }))
+    expect(screen.getByRole('status')).toHaveTextContent('Segunda 05, 11:00 não aceita aula.')
+
+    const otherClassOffers = [{
+      date: '2099-01-05',
+      start_time: '11:00:00',
+      end_time: '12:00:00',
+      offers: [slotOffer('Biologia', { assignment_id: 30, subject_id: 6, reasons: ['NO_ROOM'] })],
+    }]
+    rerender(
+      <WeekGrid
+        slots={[mondaySlot]}
+        isLoading={false}
+        weekStart="2099-01-05"
+        dayGrids={futureGrids}
+        onCreateLesson={vi.fn()}
+        createMode
+        weekOffers={otherClassOffers}
+      />,
+    )
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
+
   it('caps the visible subject names and keeps all of them in the accessible name', () => {
     render(
       <WeekGrid
@@ -1260,19 +1319,35 @@ describe('WeekGrid create lesson on an empty hour', () => {
     expect(screen.getByRole('button', { name: 'Ver motivo, segunda 05, 11:00' })).toBeInTheDocument()
     expect(screen.getAllByText('—')).toHaveLength(4)
 
-    const past = futureGrids.map((day) => ({ ...day, date: day.date.replace('2099', '2020') }))
     rerender(
       <WeekGrid
         slots={[]}
         isLoading={false}
-        weekStart="2020-01-05"
-        dayGrids={past}
+        weekStart="2099-01-05"
+        dayGrids={futureGrids}
         onCreateLesson={onCreateLesson}
         createMode
-        weekOffers={weekOffers}
+        weekOffers={[]}
       />,
     )
     expect(screen.getByText('Sem aulas nesta seleção')).toBeInTheDocument()
+  })
+
+  it('keeps the empty state when a create-mode week has no offers', () => {
+    render(
+      <WeekGrid
+        slots={[]}
+        isLoading={false}
+        weekStart="2099-01-05"
+        dayGrids={futureGrids}
+        onCreateLesson={vi.fn()}
+        createMode
+        weekOffers={[]}
+      />,
+    )
+
+    expect(screen.getByText('Sem aulas nesta seleção')).toBeInTheDocument()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
 
   it('keeps the empty state for a week with no lessons when create mode is off', () => {
@@ -1291,8 +1366,8 @@ describe('WeekGrid create lesson on an empty hour', () => {
     expect(screen.queryByRole('button', { name: /Criar aula/ })).not.toBeInTheDocument()
   })
 
-  it('goes back to the plain dash without create mode and stays out of the past', () => {
-    const { rerender } = render(
+  it('goes back to the plain dash without create mode', () => {
+    render(
       <WeekGrid
         slots={[mondaySlot]}
         isLoading={false}
@@ -1300,13 +1375,16 @@ describe('WeekGrid create lesson on an empty hour', () => {
         dayGrids={futureGrids}
       />,
     )
+
     expect(screen.queryByRole('button', { name: /Criar aula/ })).not.toBeInTheDocument()
     expect(screen.getAllByText('—').length).toBeGreaterThan(0)
+  })
 
-    const pastSlot = { ...mondaySlot, date: '2020-01-06' }
-    rerender(
+  it('shows an offer returned by the server even when the browser clock is later', () => {
+    const onCreateLesson = vi.fn()
+    render(
       <WeekGrid
-        slots={[pastSlot]}
+        slots={[mondaySlot]}
         isLoading={false}
         weekStart="2020-01-06"
         dayGrids={[
@@ -1323,7 +1401,7 @@ describe('WeekGrid create lesson on an empty hour', () => {
             blocks: [{ id: 2, day_of_week: 1, start_time: '09:00:00', end_time: '10:00:00' }],
           },
         ]}
-        onCreateLesson={vi.fn()}
+        onCreateLesson={onCreateLesson}
         createMode
         weekOffers={[{
           date: '2020-01-07',
@@ -1333,8 +1411,13 @@ describe('WeekGrid create lesson on an empty hour', () => {
         }]}
       />,
     )
-    expect(screen.queryByRole('button', { name: /Criar aula/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /Ver motivo/ })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula, terça 07, 09:00, Matemática' }))
+    expect(onCreateLesson).toHaveBeenCalledWith({
+      date: '2020-01-07',
+      startTime: '09:00',
+      endTime: '10:00',
+    })
   })
 
   it('offers no create or reason button on an internship day or a day without offers', () => {

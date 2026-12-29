@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => ({
   weekOffers: [],
   weekOffersRequest: vi.fn(),
   weekOffersError: false,
+  weekOffersFetching: false,
   weekOffersRefetch: vi.fn(),
   classOffers: [],
   create: vi.fn(),
@@ -92,6 +93,7 @@ vi.mock('../features/scheduling/data', () => ({
     return {
       data: mocks.weekOffersError ? undefined : mocks.weekOffers,
       isLoading: false,
+      isFetching: mocks.weekOffersFetching,
       isError: mocks.weekOffersError,
       error: mocks.weekOffersError ? { message: 'fail' } : null,
       refetch: mocks.weekOffersRefetch,
@@ -238,6 +240,7 @@ describe('Schedules scheduler flow', () => {
     mocks.weekOffers = []
     mocks.weekOffersRequest.mockReset()
     mocks.weekOffersError = false
+    mocks.weekOffersFetching = false
     mocks.weekOffersRefetch.mockReset()
     mocks.classOffers = []
     mocks.create.mockReset()
@@ -1010,6 +1013,24 @@ describe('Schedules scheduler flow', () => {
     expect(mocks.gridProps.mock.lastCall[0].createMode).toBe(true)
     expect(screen.getByRole('button', { name: 'Fechar' })).toBeInTheDocument()
     expect(screen.getByText('Nenhuma hora desta semana aceita uma aula')).toBeInTheDocument()
+  })
+
+  it('shows a loading status for the week offers and waits before showing the no-hours banner', () => {
+    mocks.status = proposalStatus({
+      publication_state: 'PUBLISHED',
+      active_version_id: 5,
+      pending_proposal: null,
+    })
+    mocks.weekOffersFetching = true
+    renderWithRouter(
+      <Schedules initialClassId="5" initialWeekStart="2026-09-14" persistView={false} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula' }))
+
+    const header = screen.getByText('Grelha semanal').closest('.card-header')
+    expect(within(header).getByRole('status', { name: 'A procurar horas possíveis…' })).toBeInTheDocument()
+    expect(screen.queryByText('Nenhuma hora desta semana aceita uma aula')).not.toBeInTheDocument()
   })
 
   it('keeps create mode when the create dialog is cancelled and leaves it after creating', async () => {
