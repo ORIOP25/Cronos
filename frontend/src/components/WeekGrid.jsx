@@ -112,12 +112,6 @@ function buildOfferMap(weekOffers) {
   return map
 }
 
-function isFutureHour(date, time) {
-  if (!date || !time) return false
-  const start = new Date(`${date}T${time}:00`)
-  return !Number.isNaN(start.getTime()) && start > new Date()
-}
-
 // ---------------------------------------------------------------------------
 // Pure helpers — outside component (SonarQube S7721)
 // ---------------------------------------------------------------------------
@@ -669,7 +663,7 @@ const WeekGrid = ({
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setReasonKey(null)
-  }, [createMode, weekStart])
+  }, [createMode, weekStart, weekOffers])
 
   const transitionInWeek = Boolean(
     gridTransitionDate
@@ -683,9 +677,7 @@ const WeekGrid = ({
   }
 
   // An empty week ahead still offers its hours to new lessons.
-  const canCreateInWeek = Boolean(createMode && onCreateLesson) && activeDays.some((day) => (
-    uniqueTimes.some((time) => isFutureHour(dayDateMap[day], time))
-  ))
+  const canCreateInWeek = Boolean(createMode && onCreateLesson && offerMap.size > 0)
   if (!slots.length && !roleEntries.length && !canCreateInWeek) {
     if (rolesLoading) {
       return <StatePanel state="loading" title="A carregar os cargos e reuniões" description="Estamos a confirmar os cargos e reuniões desta semana." />
@@ -710,20 +702,12 @@ const WeekGrid = ({
     ? impossibleOffersOf(selectedOfferSlot.offers)
     : []
 
-  return (
+  const gridTable = (
     <section
       className="week-grid-scroll"
       tabIndex="0" // NOSONAR: a scrollable region must be keyboard focusable (WCAG 2.1.1)
       aria-label="Grelha semanal de horários. Use Shift e roda do rato para deslocar horizontalmente."
     >
-      {selectedOfferSlot && selectedImpossibleOffers.length > 0 ? (
-        <div className="week-grid__reason" role="status">
-          <strong>
-            {`${capitalize(formatWeekday(selectedOfferSlot.date))} ${dayNumber(selectedOfferSlot.date)}, ${selectedOfferSlot.startTime} não aceita aula.`}
-          </strong>{' '}
-          <span>{`${impossibleReasonsText(selectedImpossibleOffers)}.`}</span>
-        </div>
-      ) : null}
       {transitionInWeek ? (
         <output className="week-grid__transition-notice d-block">
           Nova grelha em vigor a partir de {formatDate(gridTransitionDate)}
@@ -824,7 +808,6 @@ const WeekGrid = ({
                     && date
                     && createEndTime
                     && offerSlot
-                    && isFutureHour(date, time)
                     && !internshipSet.has(date)
                   )
                   let createSlot = null
@@ -869,6 +852,20 @@ const WeekGrid = ({
         </tbody>
       </table>
     </section>
+  )
+
+  return (
+    <>
+      {gridTable}
+      {selectedOfferSlot && selectedImpossibleOffers.length > 0 ? (
+        <div className="week-grid__reason" role="status">
+          <strong>
+            {`${capitalize(formatWeekday(selectedOfferSlot.date))} ${dayNumber(selectedOfferSlot.date)}, ${selectedOfferSlot.startTime} não aceita aula.`}
+          </strong>{' '}
+          <span>{`${impossibleReasonsText(selectedImpossibleOffers)}.`}</span>
+        </div>
+      ) : null}
+    </>
   )
 }
 

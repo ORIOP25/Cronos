@@ -118,7 +118,7 @@
   .lesson-places__bar { align-items: stretch; flex-direction: column; }
 }
 
-.week-grid__reason { margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--cronos-border); border-radius: 4px; background: var(--cronos-surface-muted); color: var(--cronos-ink); font-size: .78rem; line-height: 1.35; }
+.week-grid__reason { margin: 8px 0 0; padding: 6px 10px; border: 1px solid var(--cronos-border); border-radius: 4px; background: var(--cronos-surface-muted); color: var(--cronos-ink); font-size: .78rem; line-height: 1.35; }
 .week-grid__reason strong { font-weight: 600; }
 .week-grid__create { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; width: 100%; min-height: 52px; padding: 4px 6px; overflow: hidden; border: 1px solid var(--cronos-accent); border-radius: 4px; background: color-mix(in srgb, var(--cronos-accent) 10%, var(--cronos-surface)); color: var(--cronos-ink); font-size: .74rem; font-weight: 600; line-height: 1.15; text-align: center; cursor: pointer; }
 .week-grid__create:hover { border-color: var(--cronos-accent-text); }

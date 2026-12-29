@@ -681,6 +681,7 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
 
   const {
     data: weekOffers,
+    isFetching: loadingWeekOffers,
     isError: weekOffersError,
     refetch: refetchWeekOffers,
   } = useWeekOffers(classId, weekStart, { enabled: createModeActive })
@@ -688,7 +689,10 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
   const hasPossibleWeekOffer = weekOfferSlots.some((slot) => (
     (slot.offers ?? []).some((offer) => (offer.reasons?.length ?? 0) === 0)
   ))
-  const showNoPossibleOffer = createModeActive && Array.isArray(weekOffers) && !hasPossibleWeekOffer
+  const showNoPossibleOffer = createModeActive
+    && !loadingWeekOffers
+    && Array.isArray(weekOffers)
+    && !hasPossibleWeekOffer
 
   let weekGridContent = <StatePanel state="empty" title="Escolha uma seleção" description="Selecione uma turma, professor ou sala para visualizar o horário da semana." />
 
@@ -1085,6 +1089,22 @@ const Schedules = ({ initialClassId = '', initialWeekStart, persistView = true, 
             {hasPendingDraft && <CBadge color="warning" className="ms-2">Proposta pendente</CBadge>}
           </span>
           <div className="d-flex align-items-center gap-2">
+            {createModeActive && loadingWeekOffers && (
+              <span
+                role="status"
+                aria-label="A procurar horas possíveis…"
+                className="d-inline-flex align-items-center gap-2 small text-muted fw-normal"
+              >
+                <CSpinner
+                  size="sm"
+                  className="text-secondary"
+                  role="presentation"
+                  aria-hidden="true"
+                  visuallyHiddenLabel=""
+                />
+                A procurar horas possíveis…
+              </span>
+            )}
             {loadingWeek && <CSpinner size="sm" className="text-secondary" />}
             {(createModeActive || canCreateLesson) && (
               <CButton
