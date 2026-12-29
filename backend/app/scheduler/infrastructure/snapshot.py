@@ -919,6 +919,7 @@ async def _load_substitute_lessons(
                 models.OperationalScheduleBlock.status == models.OperationalBlockStatus.ACTIVE,
                 SchedulerLessonLogV1.school_year_id == school_year_id,
             )
+            .order_by(models.OperationalScheduleBlock.id)
         )
     ).all()
     lessons: dict[tuple[int, date, time, time], set[int]] = defaultdict(set)
@@ -1007,6 +1008,7 @@ async def _load_operational_reservations(
                 != models.OperationalBlockExecutionStatus.COMPLETED,
                 SchedulerLessonLogV1.school_year_id == school_year_id,
             )
+            .order_by(models.OperationalScheduleBlock.id)
         )
     ).all()
     unavailable: list[Unavailability] = []
@@ -2945,11 +2947,13 @@ async def _load_baseline(
         )
     reservations = (
         await db.scalars(
-            select(SchedulerRecoveryReservationV1).where(
+            select(SchedulerRecoveryReservationV1)
+            .where(
                 SchedulerRecoveryReservationV1.organization_id == organization_id,
                 SchedulerRecoveryReservationV1.school_year_id == school_year_id,
                 SchedulerRecoveryReservationV1.version_id == active_version.id,
             )
+            .order_by(SchedulerRecoveryReservationV1.id)
         )
     ).all()
     allocations = tuple(
