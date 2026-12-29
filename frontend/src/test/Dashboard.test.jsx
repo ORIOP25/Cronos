@@ -326,6 +326,8 @@ describe('Dashboard', () => {
     expect(item).toHaveAttribute('data-tone', 'warning')
     expect(item).toHaveTextContent('O horário publicado acaba a 05/04/2026')
     expect(item).toHaveTextContent('Publicar')
+    expect(within(item).queryByText('1')).not.toBeInTheDocument()
+    expect(screen.queryByText('1 tarefa pendente')).not.toBeInTheDocument()
     await userEvent.click(item)
     expect(screen.getByTestId('location-display')).toHaveTextContent('/schedules')
   })
@@ -338,8 +340,16 @@ describe('Dashboard', () => {
     expect(item).toHaveAttribute('data-tone', 'danger')
     expect(item).toHaveTextContent('Os professores e os alunos não veem aulas desde 29/03/2026')
     expect(item).toHaveTextContent('Publicar')
+    expect(within(item).queryByText('1')).not.toBeInTheDocument()
     await userEvent.click(item)
     expect(screen.getByTestId('location-display')).toHaveTextContent('/schedules')
+  })
+
+  it('hides the publication warning when published_until is missing', () => {
+    Object.assign(useDashboard().data.alerts, { published_until: null, publication_warning: 'EXPIRING' })
+    renderWithRouter(<Dashboard />)
+
+    expect(screen.queryByTestId('alert-publication')).not.toBeInTheDocument()
   })
 
   it('shows no publication warning when the year is published to its hard end date', () => {

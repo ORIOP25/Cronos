@@ -645,6 +645,31 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
     )
     job = await db.scalar(select(SchedulerJobV1).where(SchedulerJobV1.id == proposal.job_id))
     summary["strategy"] = job.strategy if job is not None else None
+    diff_json = proposal.diff_json or {}
+    published_changes = diff_json.get("published_changes") or []
+    if published_changes:
+        group_ids = {
+            row["group_id"] for row in published_changes if row.get("group_id") is not None
+        }
+        group_names: dict[int, str] = {}
+        if group_ids:
+            group = models.StudentGroup
+            group_names = dict(
+                (
+                    await db.execute(
+                        select(group.id, group.name).where(
+                            group.organization_id == organization_id,
+                            group.id.in_(group_ids),
+                        )
+                    )
+                ).all()
+            )
+        summary["published_changes"] = await _enrich_published_changes(
+            db, organization_id, published_changes, group_names
+        )
+    else:
+        summary["published_changes"] = []
+    summary["deferred_published_debt"] = list(diff_json.get("deferred_published_debt") or [])
     return summary
 
 
@@ -786,15 +811,20 @@ async def _enrich_published_changes(
         before = _named_view(row.get("before"))
         after = _named_view(row.get("after"))
         primary_view = before or after or {}
+        ids = list(row.get("class_ids") or ())
+        resolved_class_names = [class_names[cid] for cid in ids if cid in class_names]
+        joined_class_name = (
+            ", ".join(resolved_class_names)
+            if resolved_class_names
+            else (class_names.get(row["class_id"]) if row.get("class_id") is not None else None)
+        )
         result.append(
             {
                 **row,
                 "group_name": (
                     group_names.get(row["group_id"]) if row.get("group_id") is not None else None
                 ),
-                "class_name": (
-                    class_names.get(row["class_id"]) if row.get("class_id") is not None else None
-                ),
+                "class_name": joined_class_name,
                 "subject_name": (
                     subject_names.get(row["subject_id"])
                     if row.get("subject_id") is not None

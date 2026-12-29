@@ -44,6 +44,8 @@
 .attention-item strong { grid-row: span 2; color: var(--cronos-ink); font-size: 1.75rem; line-height: 1; }
 .attention-item[data-tone='danger'] strong { color: var(--cronos-danger); }
 .attention-item__action { grid-column: 2; color: var(--cronos-accent-text); font-size: var(--cronos-text-small); font-weight: 600; }
+.attention-item--notice { grid-template-columns: 1fr; }
+.attention-item--notice .attention-item__action { grid-column: 1; }
 .attention-panel__facts { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 14px 0 0; padding: 0; list-style: none; color: var(--cronos-success); font-size: var(--cronos-text-small); }
 .attention-panel__facts li::before { content: '\2713\00a0'; font-weight: 700; }
 .attention-panel[data-clear='true'] .attention-panel__heading { margin-bottom: 0; }

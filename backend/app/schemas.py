@@ -3369,6 +3369,8 @@ class SchedulerV1ProposalRead(BaseModel):
     extra_school_days_by_class: dict[int, int] = Field(default_factory=dict)
     rule_shortfalls: list[SchedulerV1RuleShortfallRead] = Field(default_factory=list)
     exceptions: list[SchedulerV1ScheduleExceptionRead] = Field(default_factory=list)
+    published_changes: list[SchedulerV1PublishedChangeRead] = Field(default_factory=list)
+    deferred_published_debt: list[SchedulerV1DeferredDebtRead] = Field(default_factory=list)
 
 
 class SchedulerDeadlineAuthorizationRead(BaseModel):

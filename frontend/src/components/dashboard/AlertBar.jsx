@@ -13,10 +13,10 @@ function ageLabel(isoDate) {
 
 function publicationItems(alerts) {
   const warning = alerts?.publication_warning
-  if (warning !== 'EXPIRING' && warning !== 'EXPIRED') return []
-  const lastDay = formatDate(alerts?.published_until)
+  if ((warning !== 'EXPIRING' && warning !== 'EXPIRED') || !alerts?.published_until) return []
+  const lastDay = formatDate(alerts.published_until)
   return [{
-    key: 'publication', count: 1, tone: warning === 'EXPIRED' ? 'danger' : 'warning',
+    key: 'publication', count: 0, isNotice: true, tone: warning === 'EXPIRED' ? 'danger' : 'warning',
     label: warning === 'EXPIRED'
       ? `Os professores e os alunos não veem aulas desde ${lastDay}`
       : `O horário publicado acaba a ${lastDay}`,
@@ -50,7 +50,7 @@ function attentionItems(alerts) {
       detail: 'Aprove ou rejeite antes de gerar outra versão.',
       action: 'Comparar', route: '/schedules?tab=drafts',
     },
-  ].filter((item) => item.count > 0)
+  ].filter((item) => item.isNotice || item.count > 0)
 }
 
 function healthyFacts(alerts, currentWeek, logsEnabled) {
@@ -79,15 +79,22 @@ export default function AlertBar({ alerts, currentWeek, isLoading, logsEnabled =
         {items.length ? (
           <>
             <h2 id="attention-heading">A requerer atenção</h2>
-            <span>{`${total} ${total === 1 ? 'tarefa pendente' : 'tarefas pendentes'}`}</span>
+            {total > 0 && <span>{`${total} ${total === 1 ? 'tarefa pendente' : 'tarefas pendentes'}`}</span>}
           </>
         ) : <h2 id="attention-heading">Sem tarefas pendentes</h2>}
       </div>
       {items.length > 0 && (
         <div className="attention-panel__items">
           {items.map((item) => (
-            <button key={item.key} type="button" className="attention-item" data-tone={item.tone} data-testid={`alert-${item.key}`} onClick={() => navigate(item.route)}>
-              <strong>{item.count}</strong>
+            <button
+              key={item.key}
+              type="button"
+              className={item.isNotice ? 'attention-item attention-item--notice' : 'attention-item'}
+              data-tone={item.tone}
+              data-testid={`alert-${item.key}`}
+              onClick={() => navigate(item.route)}
+            >
+              {!item.isNotice && <strong>{item.count}</strong>}
               <span><b>{item.label}</b>{item.detail && <small>{item.detail}</small>}</span>
               <span className="attention-item__action">{item.action} <span aria-hidden="true">→</span></span>
             </button>

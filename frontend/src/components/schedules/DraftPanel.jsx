@@ -430,7 +430,7 @@ function publishedChangeText(row) {
     ? 'Mantém-se marcada'
     : (row.after ? publishedPlace(row.after) : 'Retirada')
   const reason = row.reason_label ? ` ${row.reason_label}.` : ''
-  return `${title}. Antes: ${before}. Depois: ${after}.${reason}`
+  return `${title ? `${title}. ` : ''}Antes: ${before}. Depois: ${after}.${reason}`
 }
 
 function deferredDebtText(row) {
@@ -489,14 +489,6 @@ function DraftDiff({ proposalId }) {
   const summaries = useMemo(() => changeSummary(diff), [diff])
   const rows = useMemo(() => lessonChanges(diff), [diff])
   const changesMore = useShowMore(rows.length)
-  const publishedRows = useMemo(
-    () => (diff?.published_changes || []).map(publishedChangeText),
-    [diff],
-  )
-  const deferredDebtRows = useMemo(
-    () => (diff?.deferred_published_debt || []).map(deferredDebtText),
-    [diff],
-  )
 
   return (
     <div className="mt-3">
@@ -517,18 +509,6 @@ function DraftDiff({ proposalId }) {
               </CBadge>
             )}
           </div>
-          <ProposalList
-            testId="proposal-published-changes"
-            title="Aulas publicadas que mudam"
-            rows={publishedRows}
-            moreLabel="Mostrar mais aulas publicadas que mudam"
-          />
-          <ProposalList
-            testId="proposal-deferred-debt"
-            title="Horas em dívida à espera"
-            rows={deferredDebtRows}
-            moreLabel="Mostrar mais horas em dívida à espera"
-          />
           <div className="d-flex flex-column gap-2">
             {rows.slice(0, changesMore.visibleCount).map(row => (
               <div key={row.key} className="small border-top pt-2">
@@ -598,6 +578,36 @@ function ProposalList({ testId, title, rows, note, moreLabel }) {
         </CButton>
       )}
     </ProgressiveDetails>
+  )
+}
+
+function OpenProposalList({ testId, title, rows, tone = 'warning', moreLabel }) {
+  const { visibleCount, hasMore, showMore } = useShowMore(rows.length)
+  if (rows.length === 0) return null
+  return (
+    <div className="mb-3" data-testid={testId}>
+      <FeedbackBanner tone={tone}>
+        <div className="fw-semibold mb-1">{`${title} (${rows.length})`}</div>
+        <div className="overflow-auto" style={{ maxHeight: '16rem' }} role="region" aria-label={title} tabIndex={0}>
+          <ul className="small mb-0">
+            {rows.slice(0, visibleCount).map((row, index) => <li key={index}>{row}</li>)}
+          </ul>
+        </div>
+        {hasMore && (
+          <CButton
+            type="button"
+            color="secondary"
+            variant="outline"
+            size="sm"
+            className="mt-2"
+            aria-label={moreLabel}
+            onClick={showMore}
+          >
+            Mostrar mais
+          </CButton>
+        )}
+      </FeedbackBanner>
+    </div>
   )
 }
 
@@ -720,6 +730,20 @@ const DraftPanel = ({
 
           {!stale && (
             <>
+              <OpenProposalList
+                testId="proposal-published-changes"
+                title="Aulas publicadas que mudam"
+                rows={(draft.published_changes || []).map(publishedChangeText)}
+                tone="warning"
+                moreLabel="Mostrar mais aulas publicadas que mudam"
+              />
+              <OpenProposalList
+                testId="proposal-deferred-debt"
+                title="Horas em dívida à espera"
+                rows={(draft.deferred_published_debt || []).map(deferredDebtText)}
+                tone="warning"
+                moreLabel="Mostrar mais horas em dívida à espera"
+              />
               <ProposalList
                 testId="proposal-exceptions"
                 title="Exceções"
