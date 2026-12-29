@@ -10,7 +10,8 @@ import pytest
 from sqlalchemy import text
 
 from alembic import command
-from tests._support.db_fixtures import _alembic_config, sync_test_engine
+from scripts import audit_database_integrity, audit_triggers
+from tests._support.db_fixtures import _alembic_config, sync_test_engine, test_engine
 
 pytestmark = pytest.mark.postgresql
 
@@ -141,8 +142,7 @@ def test_upgrade_fixes_only_memberships_showing_the_school_name(clean_database):
 
         with sync_test_engine.connect() as connection:
             names = {
-                key: _display_name(connection, membership_id)
-                for key, membership_id in rows.items()
+                key: _display_name(connection, membership_id) for key, membership_id in rows.items()
             }
         assert names == {
             "profile": "Ana Exemplo",
@@ -218,3 +218,13 @@ def test_function_uses_the_profile_name_and_downgrade_restores_the_old_definitio
             assert _display_name(connection, down_id) == "Escola Final"
     finally:
         command.upgrade(config, "head")
+
+
+def test_integrity_audit_accepts_the_migrated_test_database(clean_database):
+    with sync_test_engine.connect() as connection:
+        assert audit_database_integrity._audit_connection(connection) == []
+
+
+async def test_trigger_audit_accepts_the_migrated_test_database(clean_database, monkeypatch):
+    monkeypatch.setattr(audit_triggers, "engine_async", test_engine)
+    assert await audit_triggers._check_triggers() == []
