@@ -152,6 +152,106 @@ async def lesson_places(
     )
 
 
+@dataclass(frozen=True)
+class _Offer:
+    unit: Assignment
+    payer: int
+    lesson: ScheduledLesson | None
+    verdict: Verdict
+    missing_minutes: int
+
+
+@dataclass(frozen=True)
+class _OfferNames:
+    rooms: Mapping[int, str]
+    subjects: Mapping[int, str]
+    teachers: Mapping[int, str]
+    classes: Mapping[int, str]
+
+
+def _offer_units(desk: _Desk, class_id: int) -> list[tuple[Assignment, int, int]]:
+    units = []
+    for unit in desk.editor.snapshot.assignments:
+        if class_id not in unit.class_ids:
+            continue
+        missing = desk.editor.missing_minutes(unit.assignment_id)
+        if missing <= 0:
+            continue
+        payer = next(
+            row
+            for row in desk.payers(unit.assignment_id)
+            if desk.bundle.accounting_classes[row] == class_id
+        )
+        units.append((unit, payer, missing))
+    return units
+
+
+def _offer(
+    desk: _Desk,
+    unit: Assignment,
+    payer: int,
+    missing: int,
+    period: Period | None,
+    outdated: bool,
+) -> _Offer:
+    if period is None:
+        return _Offer(unit, payer, None, Verdict((Refusal.OUT_OF_CALENDAR,)), missing)
+    if outdated:
+        return _Offer(unit, payer, None, Verdict((Refusal.INVALID,)), missing)
+    place = desk.editor.offer(unit.assignment_id, period, _NEW_LESSON)
+    return _Offer(unit, payer, place.lesson, place.verdict, missing)
+
+
+async def _offer_names(
+    db: AsyncSession, organization_id: int, offers: Sequence[_Offer]
+) -> _OfferNames:
+    return _OfferNames(
+        rooms=await _room_names(
+            db, organization_id, {offer.lesson.room_id for offer in offers if offer.lesson}
+        ),
+        subjects=await _names(
+            db, organization_id, models.Subject, {offer.unit.subject_id for offer in offers}
+        ),
+        teachers=await _teacher_names(
+            db, organization_id, {offer.unit.teacher_id for offer in offers}
+        ),
+        classes=await _names(
+            db,
+            organization_id,
+            models.Class,
+            {class_id for offer in offers for class_id in offer.unit.class_ids},
+        ),
+    )
+
+
+def _offer_read(offer: _Offer, names: _OfferNames) -> schemas.LessonOfferRead:
+    lesson = offer.lesson
+    return schemas.LessonOfferRead(
+        assignment_id=offer.payer,
+        subject_id=offer.unit.subject_id,
+        subject_name=names.subjects[offer.unit.subject_id],
+        teacher_name=names.teachers[offer.unit.teacher_id],
+        class_names=sorted(names.classes[row] for row in offer.unit.class_ids),
+        missing_minutes=offer.missing_minutes,
+        credit_minutes=lesson.credit_minutes if lesson else None,
+        room_id=lesson.room_id if lesson else None,
+        room_name=names.rooms[lesson.room_id] if lesson else None,
+        reasons=list(offer.verdict.refusals),
+        notices=list(offer.verdict.notices),
+    )
+
+
+def _sorted_offers(offers: Sequence[_Offer], names: _OfferNames) -> list[_Offer]:
+    return sorted(
+        offers,
+        key=lambda offer: (
+            bool(offer.verdict.refusals),
+            names.subjects[offer.unit.subject_id],
+            offer.payer,
+        ),
+    )
+
+
 async def class_offers(
     db: AsyncSession,
     organization_id: int,
@@ -173,48 +273,107 @@ async def class_offers(
         now_utc,
     )
     offers = []
-    for unit in desk.editor.snapshot.assignments:
-        if class_id not in unit.class_ids or desk.editor.missing_minutes(unit.assignment_id) <= 0:
-            continue
-        payer = next(
-            row
-            for row in desk.payers(unit.assignment_id)
-            if desk.bundle.accounting_classes[row] == class_id
-        )
+    for unit, payer, missing in _offer_units(desk, class_id):
         period = desk.period(unit, day, start_time, end_time)
-        if period is None:
-            offers.append((unit, payer, None, Verdict((Refusal.OUT_OF_CALENDAR,))))
+        outdated = period is not None and await _outdated(
+            db, organization_id, desk, unit.assignment_id, now_utc
+        )
+        offers.append(_offer(desk, unit, payer, missing, period, outdated))
+    names = await _offer_names(db, organization_id, offers)
+    return [_offer_read(row, names) for row in _sorted_offers(offers, names)]
+
+
+def _class_periods(desk: _Desk, class_id: int, week: frozenset[date]) -> list[Period]:
+    snapshot = desk.editor.snapshot
+    periods: dict[tuple[date, time, time], Period] = {}
+    for period in desk.periods_on(week):
+        grid_building = snapshot.grid_building_for_class_on(class_id, period.school_date)
+        if period.building_id not in (None, grid_building):
             continue
-        if await _outdated(db, organization_id, desk, unit.assignment_id, now_utc):
-            offers.append((unit, payer, None, Verdict((Refusal.INVALID,))))
-            continue
-        place = desk.editor.offer(unit.assignment_id, period, _NEW_LESSON)
-        offers.append((unit, payer, place.lesson, place.verdict))
-    names = await _room_names(db, organization_id, {row[2].room_id for row in offers if row[2]})
-    subjects = await _names(
-        db, organization_id, models.Subject, {row[0].subject_id for row in offers}
+        periods.setdefault((period.school_date, period.start_local, period.end_local), period)
+    return sorted(
+        periods.values(),
+        key=lambda row: (row.school_date, row.start_local, row.end_local),
     )
-    teachers = await _teacher_names(db, organization_id, {row[0].teacher_id for row in offers})
-    classes = await _names(
-        db, organization_id, models.Class, {i for row in offers for i in row[0].class_ids}
+
+
+def _busy_periods(desk: _Desk, class_id: int) -> list[Period]:
+    """Published, occupied and group hours of the class (F6-R21, W02)."""
+    busy = []
+    for lesson in desk.editor.lessons:
+        classes = lesson.class_ids
+        if classes is None:
+            assignment = desk.editor.assignments.get(lesson.assignment_id)
+            classes = assignment.class_ids if assignment else ()
+        if class_id in classes:
+            busy.append(lesson.period)
+    busy.extend(row.period for row in desk.editor.occupied if class_id in row.class_ids)
+    rules = desk.editor.snapshot.school_rules
+    if rules is not None:
+        busy.extend(row.period for row in rules.group_lessons if class_id in row.class_ids)
+    return busy
+
+
+async def week_offers(
+    db: AsyncSession,
+    organization_id: int,
+    *,
+    class_id: int,
+    week_start: date,
+    now_utc: datetime,
+) -> list[schemas.LessonWeekOfferSlotRead]:
+    """Every empty hour of one class week with the subjects that can fill it (W02)."""
+    year, version = await _active(db, organization_id)
+    week = _week(week_start)
+    desk = await _load(
+        db,
+        organization_id,
+        year,
+        version,
+        SnapshotScope(week, class_ids=frozenset({class_id})),
+        now_utc,
+    )
+    snapshot = desk.editor.snapshot
+    busy = _busy_periods(desk, class_id)
+    periods = [
+        period
+        for period in _class_periods(desk, class_id, week)
+        if not snapshot.blocked_on(class_id, period.school_date)
+        and not (snapshot.now_utc is not None and period.start_utc <= snapshot.now_utc)
+        and not any(row.overlaps(period) for row in busy)
+    ]
+    if not periods:
+        return []
+    units = _offer_units(desk, class_id)
+    outdated = {
+        unit.assignment_id: await _outdated(db, organization_id, desk, unit.assignment_id, now_utc)
+        for unit, _, _ in units
+    }
+    slots = []
+    for hour in periods:
+        offers = [
+            _offer(
+                desk,
+                unit,
+                payer,
+                missing,
+                desk.period(unit, hour.school_date, hour.start_local, hour.end_local),
+                outdated[unit.assignment_id],
+            )
+            for unit, payer, missing in units
+        ]
+        slots.append((hour, offers))
+    names = await _offer_names(
+        db, organization_id, [offer for _, offers in slots for offer in offers]
     )
     return [
-        schemas.LessonOfferRead(
-            assignment_id=payer,
-            subject_id=unit.subject_id,
-            subject_name=subjects[unit.subject_id],
-            teacher_name=teachers[unit.teacher_id],
-            class_names=sorted(classes[row] for row in unit.class_ids),
-            missing_minutes=desk.editor.missing_minutes(unit.assignment_id),
-            credit_minutes=lesson.credit_minutes if lesson else None,
-            room_id=lesson.room_id if lesson else None,
-            room_name=names[lesson.room_id] if lesson else None,
-            reasons=list(verdict.refusals),
-            notices=list(verdict.notices),
+        schemas.LessonWeekOfferSlotRead(
+            date=hour.school_date,
+            start_time=hour.start_local,
+            end_time=hour.end_local,
+            offers=[_offer_read(row, names) for row in _sorted_offers(offers, names)],
         )
-        for unit, payer, lesson, verdict in sorted(
-            offers, key=lambda row: (bool(row[3].refusals), subjects[row[0].subject_id], row[1])
-        )
+        for hour, offers in slots
     ]
 
 

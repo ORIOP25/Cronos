@@ -99,14 +99,28 @@ test('a direção move uma aula com o teclado, vê-a na sala, remove-a, desfaz e
     expect((await removingAgain).status()).toBe(200)
     const left = (await lessonsOfWeek(week)).map((slot) => slot.scheduler_lesson_id)
     const gone = shown.find((slot) => !left.includes(slot.scheduler_lesson_id))
+    const goneStart = gone.timeslot.start_time.slice(0, 5)
+    // Without pressing Criar aula, empty hours have no create buttons.
+    await expect(page.getByRole('button', { name: /^Criar aula, / })).toHaveCount(0)
+
+    const weekOffersAnswer = answerOf(page, '/week-offers', 'GET')
+    await page.getByRole('button', { name: 'Criar aula', exact: true }).click()
+    const weekOffers = await weekOffersAnswer
+    expect(weekOffers.status(), await weekOffers.text()).toBe(200)
+    const offeredWeek = await weekOffers.json()
+    const offeredHour = offeredWeek.find((slot) => (
+      slot.date === gone.date && slot.start_time.slice(0, 5) === goneStart
+    ))
+    expect(offeredHour.offers.some((offer) => offer.reasons.length === 0)).toBe(true)
     await page.getByRole('button', {
-      name: new RegExp(`^Criar aula, \\S+ ${gone.date.slice(8)}, ${gone.timeslot.start_time.slice(0, 5)}$`),
+      name: new RegExp(`^Criar aula, \\S+ ${gone.date.slice(8)}, ${goneStart}(,|$)`),
     }).click()
     const creating = answerOf(page, '/create', 'POST')
     await page.getByRole('dialog').getByRole('button', { name: `Criar aula de ${lesson.subject.name}` }).click()
     const created = await creating
     expect(created.status(), await created.text()).toBe(201)
     await expect(page.getByText(`Aula de ${lesson.subject.name} criada.`, { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: /^Criar aula, / })).toHaveCount(0)
     expect(await lessonsOfWeek(week)).toHaveLength(before)
   } finally {
     await cleanupFreshFounder(client, founder)

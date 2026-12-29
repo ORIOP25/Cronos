@@ -39,6 +39,13 @@ const mocks = vi.hoisted(() => ({
   rolesLoading: false,
   roleWeekRequest: vi.fn(),
   prevalidation: { data: null, isFetching: false, isError: false, refetch: vi.fn() },
+  weekOffers: [],
+  weekOffersRequest: vi.fn(),
+  weekOffersError: false,
+  weekOffersFetching: false,
+  weekOffersRefetch: vi.fn(),
+  classOffers: [],
+  create: vi.fn(),
 }))
 
 vi.mock('../features/readiness/data', () => ({
@@ -70,11 +77,28 @@ vi.mock('../features/scheduling/data', () => ({
   },
   useLessonPlaces: () => ({ data: null, isLoading: false, isError: false, error: null, refetch: vi.fn() }),
   useMoveLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  useCreateLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  useCreateLesson: () => ({ mutateAsync: mocks.create, isPending: false }),
   useRemoveLesson: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUndoLessonEdit: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useLessonEdits: () => ({ data: [], isLoading: false, isError: false, error: null, refetch: vi.fn() }),
-  useClassOffers: () => ({ data: [], isLoading: false, isError: false, error: null, refetch: vi.fn() }),
+  useClassOffers: () => ({
+    data: mocks.classOffers,
+    isLoading: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+  }),
+  useWeekOffers: (...args) => {
+    mocks.weekOffersRequest(...args)
+    return {
+      data: mocks.weekOffersError ? undefined : mocks.weekOffers,
+      isLoading: false,
+      isFetching: mocks.weekOffersFetching,
+      isError: mocks.weekOffersError,
+      error: mocks.weekOffersError ? { message: 'fail' } : null,
+      refetch: mocks.weekOffersRefetch,
+    }
+  },
 }))
 
 vi.mock('../features/members/data', () => ({
@@ -213,6 +237,13 @@ describe('Schedules scheduler flow', () => {
       isError: false,
       refetch: vi.fn(),
     }
+    mocks.weekOffers = []
+    mocks.weekOffersRequest.mockReset()
+    mocks.weekOffersError = false
+    mocks.weekOffersFetching = false
+    mocks.weekOffersRefetch.mockReset()
+    mocks.classOffers = []
+    mocks.create.mockReset()
   })
 
   it('checks teacher presence before updating a published timetable', () => {
@@ -931,6 +962,158 @@ describe('Schedules scheduler flow', () => {
     )
     expect(roomCalls).toEqual([])
     expect(screen.queryByLabelText('Sala')).not.toBeInTheDocument()
+  })
+
+  it('passes the week offers to the grid only while create mode is active', () => {
+    mocks.status = proposalStatus({
+      publication_state: 'PUBLISHED',
+      active_version_id: 5,
+      pending_proposal: null,
+    })
+    mocks.weekOffers = [{
+      date: '2027-03-08',
+      start_time: '10:30:00',
+      end_time: '11:30:00',
+      offers: [{ subject_name: 'Matemática', reasons: [] }],
+    }]
+
+    renderWithRouter(<Schedules initialClassId="5" persistView={false} />)
+
+    expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({ createMode: false, weekOffers: [] })
+    expect(mocks.weekOffersRequest).toHaveBeenLastCalledWith(5, expect.any(String), { enabled: false })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula' }))
+
+    expect(mocks.gridProps.mock.lastCall[0]).toMatchObject({
+      createMode: true,
+      weekOffers: mocks.weekOffers,
+    })
+    expect(mocks.weekOffersRequest).toHaveBeenLastCalledWith(5, expect.any(String), { enabled: true })
+    expect(screen.queryByText('Nenhuma hora desta semana aceita uma aula')).not.toBeInTheDocument()
+  })
+
+  it('shows the no-possible-hours message and keeps create mode across weeks', () => {
+    mocks.status = proposalStatus({
+      publication_state: 'PUBLISHED',
+      active_version_id: 5,
+      pending_proposal: null,
+    })
+    renderWithRouter(
+      <Schedules initialClassId="5" initialWeekStart="2026-09-14" persistView={false} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula' }))
+
+    expect(screen.getByText('Nenhuma hora desta semana aceita uma aula')).toBeInTheDocument()
+    expect(mocks.weekOffersRequest).toHaveBeenLastCalledWith(5, '2026-09-14', { enabled: true })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Próxima semana' }))
+
+    expect(mocks.weekOffersRequest).toHaveBeenLastCalledWith(5, '2026-09-21', { enabled: true })
+    expect(mocks.gridProps.mock.lastCall[0].createMode).toBe(true)
+    expect(screen.getByRole('button', { name: 'Fechar' })).toBeInTheDocument()
+    expect(screen.getByText('Nenhuma hora desta semana aceita uma aula')).toBeInTheDocument()
+  })
+
+  it('shows a loading status for the week offers and waits before showing the no-hours banner', () => {
+    mocks.status = proposalStatus({
+      publication_state: 'PUBLISHED',
+      active_version_id: 5,
+      pending_proposal: null,
+    })
+    mocks.weekOffersFetching = true
+    renderWithRouter(
+      <Schedules initialClassId="5" initialWeekStart="2026-09-14" persistView={false} />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula' }))
+
+    const header = screen.getByText('Grelha semanal').closest('.card-header')
+    expect(within(header).getByRole('status', { name: 'A procurar horas possíveis…' })).toBeInTheDocument()
+    expect(screen.queryByText('Nenhuma hora desta semana aceita uma aula')).not.toBeInTheDocument()
+  })
+
+  it('keeps create mode when the create dialog is cancelled and leaves it after creating', async () => {
+    mocks.status = proposalStatus({
+      publication_state: 'PUBLISHED',
+      active_version_id: 5,
+      pending_proposal: null,
+    })
+    mocks.classOffers = [{
+      assignment_id: 21,
+      subject_id: 7,
+      subject_name: 'Matemática',
+      teacher_name: 'Ana Silva',
+      class_names: ['Turma 5'],
+      missing_minutes: 60,
+      credit_minutes: 60,
+      room_id: 4,
+      room_name: 'Sala A',
+      reasons: [],
+      notices: [],
+    }]
+    renderWithRouter(
+      <Schedules initialClassId="5" persistView={false} />,
+      { withToaster: true },
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula' }))
+    act(() => {
+      mocks.gridProps.mock.lastCall[0].onCreateLesson({
+        date: '2027-03-08',
+        startTime: '10:30',
+        endTime: '11:30',
+      })
+    })
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Fechar' })).toBeInTheDocument()
+    expect(mocks.gridProps.mock.lastCall[0].createMode).toBe(true)
+
+    act(() => {
+      mocks.gridProps.mock.lastCall[0].onCreateLesson({
+        date: '2027-03-08',
+        startTime: '10:30',
+        endTime: '11:30',
+      })
+    })
+    mocks.create.mockResolvedValueOnce({ edit_id: 9, lesson: {}, notices: [] })
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula de Matemática' }))
+
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledWith({
+      assignment_id: 21,
+      date: '2027-03-08',
+      start_time: '10:30',
+      end_time: '11:30',
+      room_id: 4,
+    }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(mocks.gridProps.mock.lastCall[0].createMode).toBe(false)
+    expect(screen.getByRole('button', { name: 'Criar aula' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Fechar' })).not.toBeInTheDocument()
+  })
+
+  it('leaves create mode when previewing a pending proposal', () => {
+    mocks.status = proposalStatus({
+      publication_state: 'PUBLISHED',
+      active_version_id: 5,
+      default_strategy: 'ADAPTIVE_RECOVERY',
+    })
+
+    renderClassGrid()
+    fireEvent.click(screen.getByRole('button', { name: 'Criar aula' }))
+    expect(mocks.gridProps.mock.lastCall[0].createMode).toBe(true)
+    expect(screen.getByRole('button', { name: 'Fechar' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Proposta pendente' }))
+
+    expect(mocks.gridProps.mock.lastCall[0].createMode).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Criar aula' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Fechar' })).not.toBeInTheDocument()
+    expect(mocks.weekOffersRequest).toHaveBeenLastCalledWith(5, expect.any(String), { enabled: false })
   })
 
   it('offers Criar aula only in the class view', async () => {
