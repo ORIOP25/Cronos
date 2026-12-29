@@ -386,6 +386,16 @@ def build_eschooling(
             "name": name,
             "affected_lessons": count,
             "current_code": None,
+            "course_id": (
+                (directory.classes.get(entity_id) or {}).get("course_id")
+                if entity_type == "class" and entity_id is not None
+                else None
+            ),
+            "member_id": (
+                (directory.teachers.get(entity_id) or {}).get("member_id")
+                if entity_type == "teacher" and entity_id is not None
+                else None
+            ),
         }
         for (entity_type, entity_id, name), count in sorted(
             missing_affected.items(),
@@ -415,6 +425,7 @@ def _row_has_all_codes(row: Mapping[str, Any]) -> bool:
 
 def _normalise(row: Mapping[str, Any]) -> dict[str, Any]:
     room_id = row.get("room_id")
+    duration = row.get("duration_minutes")
     return {
         "class_id": int(row["class_id"]),
         "subject_id": int(row["subject_id"]),
@@ -422,6 +433,7 @@ def _normalise(row: Mapping[str, Any]) -> dict[str, Any]:
         "room_id": int(room_id) if room_id is not None else None,
         "school_date": _parse_date(row["school_date"]).isoformat(),
         "start_time": str(row["start_time"])[:5],
+        "duration_minutes": int(duration) if duration is not None else 60,
         "cancelled": bool(row.get("cancelled", False)),
     }
 
@@ -434,6 +446,7 @@ def _full_key(norm: Mapping[str, Any]) -> tuple:
         norm["room_id"],
         norm["school_date"],
         norm["start_time"],
+        norm["duration_minutes"],
         norm["cancelled"],
     )
 
@@ -490,34 +503,8 @@ def diff_eschooling_snapshots(
             used_passed[passed_index] = True
             used_current[current_index] = True
 
-    # 2. Same class and time, other subject/teacher/cancelled state -> SWAPPED.
-    slot_buckets: dict[tuple, list[int]] = defaultdict(list)
-    for index, (_row, norm) in enumerate(current_items):
-        if not used_current[index]:
-            slot_buckets[(norm["class_id"], norm["school_date"], norm["start_time"])].append(index)
-    for passed_index, (passed_row, norm) in enumerate(passed_items):
-        if used_passed[passed_index]:
-            continue
-        bucket = slot_buckets.get((norm["class_id"], norm["school_date"], norm["start_time"]), [])
-        swapped_index = next(
-            (
-                index
-                for index in bucket
-                if not used_current[index]
-                and (
-                    current_items[index][1]["subject_id"] != norm["subject_id"]
-                    or current_items[index][1]["teacher_id"] != norm["teacher_id"]
-                    or current_items[index][1]["cancelled"] != norm["cancelled"]
-                )
-            ),
-            None,
-        )
-        if swapped_index is not None:
-            used_passed[passed_index] = True
-            used_current[swapped_index] = True
-            changes.append(_change(CHANGE_SWAPPED, passed_row, current_items[swapped_index][0]))
-
-    # 3. Same class, time, subject, teacher and cancelled state, other room -> ROOM_CHANGED.
+    # 2. Same class, time, subject, teacher and cancelled state, other room -> ROOM_CHANGED.
+    # Running this before SWAPPED prevents cross-pairing parallel rows in the same slot.
     room_buckets: dict[tuple, list[int]] = defaultdict(list)
     for index, (_row, norm) in enumerate(current_items):
         if not used_current[index]:
@@ -528,6 +515,7 @@ def diff_eschooling_snapshots(
                     norm["start_time"],
                     norm["subject_id"],
                     norm["teacher_id"],
+                    norm["duration_minutes"],
                     norm["cancelled"],
                 )
             ].append(index)
@@ -541,6 +529,7 @@ def diff_eschooling_snapshots(
                 norm["start_time"],
                 norm["subject_id"],
                 norm["teacher_id"],
+                norm["duration_minutes"],
                 norm["cancelled"],
             ),
             [],
@@ -557,6 +546,34 @@ def diff_eschooling_snapshots(
             used_passed[passed_index] = True
             used_current[room_index] = True
             changes.append(_change(CHANGE_ROOM_CHANGED, passed_row, current_items[room_index][0]))
+
+    # 3. Same class and time, other subject/teacher/duration/cancelled state -> SWAPPED.
+    slot_buckets: dict[tuple, list[int]] = defaultdict(list)
+    for index, (_row, norm) in enumerate(current_items):
+        if not used_current[index]:
+            slot_buckets[(norm["class_id"], norm["school_date"], norm["start_time"])].append(index)
+    for passed_index, (passed_row, norm) in enumerate(passed_items):
+        if used_passed[passed_index]:
+            continue
+        bucket = slot_buckets.get((norm["class_id"], norm["school_date"], norm["start_time"]), [])
+        swapped_index = next(
+            (
+                index
+                for index in bucket
+                if not used_current[index]
+                and (
+                    current_items[index][1]["subject_id"] != norm["subject_id"]
+                    or current_items[index][1]["teacher_id"] != norm["teacher_id"]
+                    or current_items[index][1]["duration_minutes"] != norm["duration_minutes"]
+                    or current_items[index][1]["cancelled"] != norm["cancelled"]
+                )
+            ),
+            None,
+        )
+        if swapped_index is not None:
+            used_passed[passed_index] = True
+            used_current[swapped_index] = True
+            changes.append(_change(CHANGE_SWAPPED, passed_row, current_items[swapped_index][0]))
 
     # 4. Same class, subject and cancelled state at another time -> MOVED.
     move_buckets: dict[tuple, list[int]] = defaultdict(list)

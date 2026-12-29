@@ -63,6 +63,7 @@ def _row(
     room_id: int = 20,
     school_date: str = "2026-09-21",
     start_time: str = "09:00",
+    duration_minutes: int = 60,
     cancelled: bool = False,
 ) -> dict:
     return {
@@ -72,7 +73,7 @@ def _row(
         "room_id": room_id,
         "school_date": school_date,
         "start_time": start_time,
-        "duration_minutes": 60,
+        "duration_minutes": duration_minutes,
         "cancelled": cancelled,
     }
 
@@ -118,6 +119,8 @@ def test_build_no_row_with_missing_code_groups_by_entity():
             "name": "Sala",
             "affected_lessons": 3,
             "current_code": None,
+            "course_id": None,
+            "member_id": None,
         },
     )
 
@@ -311,3 +314,24 @@ def test_snapshot_payload_compact_and_sha_deterministic():
     assert eschooling.snapshot_bytes(payload_one) == eschooling.snapshot_bytes(payload_two)
     assert eschooling.snapshot_sha256(payload_one) == eschooling.snapshot_sha256(payload_two)
     assert len(payload_reordered["rows"]) == 2
+
+
+def test_diff_detects_duration_change_and_avoids_cross_pairing_room_changes():
+    # Duration change (50 -> 60 min) must be reported instead of disappearing.
+    dur_changes = eschooling.diff_eschooling_snapshots(
+        [_row(duration_minutes=50)],
+        [_row(duration_minutes=60)],
+    )
+    assert [change["change_type"] for change in dur_changes] == ["SWAPPED"]
+
+    # Two parallel rows in the same slot that both moved room must both be ROOM_CHANGED.
+    passed = [
+        _row(subject_id=1, teacher_id=10, room_id=20),
+        _row(subject_id=2, teacher_id=11, room_id=20),
+    ]
+    current = [
+        _row(subject_id=1, teacher_id=10, room_id=21),
+        _row(subject_id=2, teacher_id=11, room_id=21),
+    ]
+    room_changes = eschooling.diff_eschooling_snapshots(passed, current)
+    assert [change["change_type"] for change in room_changes] == ["ROOM_CHANGED", "ROOM_CHANGED"]

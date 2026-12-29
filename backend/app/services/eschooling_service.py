@@ -73,6 +73,7 @@ async def _load_directory(db: AsyncSession, organization_id: int) -> eschooling.
                 models.Class.name,
                 models.Class.grade_level,
                 models.Class.external_code,
+                models.Class.course_id,
             ).where(models.Class.organization_id == organization_id)
         )
     ).all()
@@ -92,9 +93,12 @@ async def _load_directory(db: AsyncSession, organization_id: int) -> eschooling.
     ).all()
     teacher_rows = (
         await db.execute(
-            select(models.Teacher.id, models.Teacher.name, models.Teacher.process_number).where(
-                models.Teacher.organization_id == organization_id
-            )
+            select(
+                models.Teacher.id,
+                models.Teacher.name,
+                models.Teacher.process_number,
+                models.Teacher.organization_membership_id,
+            ).where(models.Teacher.organization_id == organization_id)
         )
     ).all()
     link_rows = (
@@ -112,6 +116,7 @@ async def _load_directory(db: AsyncSession, organization_id: int) -> eschooling.
                 "name": str(row.name),
                 "grade_level": row.grade_level,
                 "external_code": row.external_code,
+                "course_id": int(row.course_id) if row.course_id is not None else None,
             }
             for row in class_rows
         },
@@ -124,7 +129,15 @@ async def _load_directory(db: AsyncSession, organization_id: int) -> eschooling.
             for row in subject_rows
         },
         teachers={
-            int(row.id): {"name": str(row.name), "process_number": row.process_number}
+            int(row.id): {
+                "name": str(row.name),
+                "process_number": row.process_number,
+                "member_id": (
+                    int(row.organization_membership_id)
+                    if row.organization_membership_id is not None
+                    else None
+                ),
+            }
             for row in teacher_rows
         },
         class_subjects={
@@ -240,22 +253,20 @@ async def _load_changes(
     if not records:
         return []
 
-    selected_by_week: dict[date, models.ScheduleExport | None] = {}
-    week = _week_start(date_from)
-    last_week = _week_start(date_to)
-    while week <= last_week:
-        week_end = week + timedelta(days=6)
-        selected_by_week[week] = next(
-            (
-                record
-                for record in records
-                if record.date_from <= week_end and record.date_to >= week
-            ),
+    # Choose the latest covering pass per calendar day so partial or adjacent
+    # passes within the same week never hide changes covered by an earlier pass.
+    selected_by_day: dict[date, models.ScheduleExport] = {}
+    day = date_from
+    while day <= date_to:
+        covering = next(
+            (record for record in records if record.date_from <= day <= record.date_to),
             None,
         )
-        week += timedelta(days=7)
+        if covering is not None:
+            selected_by_day[day] = covering
+        day += timedelta(days=1)
 
-    selected_ids = {record.id for record in selected_by_week.values() if record is not None}
+    selected_ids = {record.id for record in selected_by_day.values()}
     passed_rows: list[dict] = []
     for record in reversed(records):
         if record.id not in selected_ids:
@@ -266,11 +277,7 @@ async def _load_changes(
                 row_date = date.fromisoformat(str(raw_row["school_date"]))
             except (KeyError, TypeError, ValueError):
                 continue
-            if not (date_from <= row_date <= date_to):
-                continue
-            if not (record.date_from <= row_date <= record.date_to):
-                continue
-            chosen = selected_by_week.get(_week_start(row_date))
+            chosen = selected_by_day.get(row_date)
             if chosen is None or chosen.id != record.id:
                 continue
             passed_rows.append(eschooling.present_row(raw_row, directory))
@@ -278,12 +285,7 @@ async def _load_changes(
     compared_current: list[dict] = []
     for row in current_rows:
         row_date = date.fromisoformat(str(row["school_date"]))
-        if not (date_from <= row_date <= date_to):
-            continue
-        chosen = selected_by_week.get(_week_start(row_date))
-        if chosen is None:
-            continue
-        if not (chosen.date_from <= row_date <= chosen.date_to):
+        if row_date not in selected_by_day:
             continue
         compared_current.append(row)
 

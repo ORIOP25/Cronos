@@ -298,6 +298,8 @@ async def test_f6_r08_missing_room_code_groups_error_and_blocks_mark_passed(
             "name": "Sala",
             "affected_lessons": 3,
             "current_code": None,
+            "course_id": None,
+            "member_id": None,
         }
     ]
     assert body["rows"] == []
@@ -859,3 +861,92 @@ async def test_eschooling_option_disabled_teacher_forbidden_and_limits(async_cli
         )
         == []
     )
+
+
+async def test_review_missing_codes_include_inline_edit_ids_and_partial_week_diff(
+    async_client, db_session
+):
+    seed, version = await _base(
+        db_session,
+        "rev",
+        lesson_day=None,
+        class_code=None,
+        room_code="S1",
+        subject_code="SUB",
+        process_number=None,
+    )
+    teacher = await db_session.get(models.Teacher, seed.assignment.teacher_id)
+    assert teacher is not None and teacher.organization_membership_id is not None
+    membership = await db_session.get(
+        models.OrganizationMembership, teacher.organization_membership_id
+    )
+    assert membership is not None
+    account = await db_session.get(models.User, membership.account_id)
+    if account is not None and account.email.endswith(".invalid"):
+        account.email = "rev-teacher@example.com"
+    mon_start, mon_end = lesson_interval(MONDAY, 9)
+    thu = MONDAY + timedelta(days=3)
+    thu_start, thu_end = lesson_interval(thu, 9)
+    await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="rev-mon",
+        school_date=MONDAY,
+        start=mon_start,
+        end=mon_end,
+    )
+    thu_lesson = await add_lesson(
+        db_session,
+        seed,
+        version,
+        stable_key="rev-thu",
+        school_date=thu,
+        start=thu_start,
+        end=thu_end,
+    )
+    await db_session.commit()
+
+    verify_missing = await _verify(async_client, "rev", MONDAY, FRIDAY)
+    assert verify_missing.status_code == 200, verify_missing.text
+    by_type = {row["entity_type"]: row for row in verify_missing.json()["missing_codes"]}
+    assert by_type["class"]["course_id"] == seed.course.id
+    assert by_type["teacher"]["member_id"] == teacher.organization_membership_id
+
+    # Fill codes via the real inline-edit endpoints.
+    cls_patch = await async_client.patch(
+        f"{API}/courses/{seed.course.id}/classes/{seed.class_.id}",
+        json={"external_code": "TURMA-REV"},
+        headers=_headers("rev"),
+    )
+    assert cls_patch.status_code == 200, cls_patch.text
+    mem_patch = await async_client.patch(
+        f"{API}/members/{teacher.organization_membership_id}",
+        json={"process_number": "P-REV"},
+        headers=_headers("rev"),
+    )
+    assert mem_patch.status_code == 200, mem_patch.text
+
+    # Pass full week Mon-Fri, then pass a partial Mon-Tue overlay, then change Thu.
+    full_pass = await _mark_passed(async_client, "rev", MONDAY, FRIDAY)
+    assert full_pass.status_code == 200, full_pass.text
+    partial_pass = await _mark_passed(async_client, "rev", MONDAY, MONDAY + timedelta(days=1))
+    assert partial_pass.status_code == 200, partial_pass.text
+
+    room_b = models.Room(
+        organization_id=seed.organization.id,
+        name="Sala Rev B",
+        capacity=30,
+        external_code="S2",
+        room_type_id=seed.room.room_type_id,
+    )
+    db_session.add(room_b)
+    await db_session.flush()
+    thu_lesson.room_id = room_b.id
+    await db_session.commit()
+
+    verify_after = await _verify(async_client, "rev", MONDAY, FRIDAY)
+    assert verify_after.status_code == 200, verify_after.text
+    changes = verify_after.json()["changes"]
+    assert [c["change_type"] for c in changes] == ["ROOM_CHANGED"]
+    assert changes[0]["before"]["school_date"] == _iso(thu)

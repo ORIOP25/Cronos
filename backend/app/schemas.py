@@ -3859,6 +3859,8 @@ class EschoolingMissingCodeRead(BaseModel):
     name: str
     affected_lessons: int
     current_code: str | None = None
+    course_id: int | None = None
+    member_id: int | None = None
 
 
 class EschoolingRowRead(BaseModel):
