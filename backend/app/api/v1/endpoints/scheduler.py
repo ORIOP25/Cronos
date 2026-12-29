@@ -1,8 +1,8 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import schemas
@@ -10,7 +10,7 @@ from app.api import deps
 from app.core.exceptions import AppError
 from app.core.ratelimit import limiter, school_key
 from app.scheduler.application.contracts import SchedulerTaskDispatcher
-from app.scheduler.infrastructure import queries
+from app.scheduler.infrastructure import publication, queries
 from app.scheduler.infrastructure.jobs import (
     GenerationUnavailable,
     enqueue_generation,
@@ -58,10 +58,93 @@ async def _job_payload(db: AsyncSession, organization_id: int, job_id: int) -> d
 @router.get("/status", response_model=schemas.SchedulerV1StatusRead)
 async def get_scheduler_status(
     db: deps.DbSession,
-    current_user: deps.ActiveActor,
+    current_user: deps.AdminActor,
 ) -> dict:
     """Read the current state, eligibility reasons and pending proposal."""
     return await queries.scheduler_status(db, current_user.organization_id, now_utc=_now())
+
+
+def _publication_error_kind(status_code: int) -> str:
+    return {404: "not_found", 409: "conflict"}.get(status_code, "validation")
+
+
+@router.get("/publication", response_model=schemas.SchedulerPublicationRead)
+async def get_publication(
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+    until: Annotated[
+        date | None,
+        Query(description="Data-alvo para contar faltas por decidir"),
+    ] = None,
+) -> dict:
+    """Option, published day, proposal dates, limits and pending counts."""
+    return await publication.publication_state(
+        db,
+        current_user.organization_id,
+        now_utc=_now(),
+        target_date=until,
+    )
+
+
+@router.post("/publication", response_model=schemas.SchedulerPublicationRead)
+async def update_publication(
+    payload: schemas.SchedulerPublicationUpdate,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> dict:
+    """Publish or withdraw weeks up to ``published_until`` with concurrency check."""
+    now = _now()
+    try:
+        await publication.set_published_until(
+            db,
+            current_user.organization_id,
+            published_until=payload.published_until,
+            expected_published_until=payload.expected_published_until,
+            changed_by_membership_id=current_user.membership_id,
+            now_utc=now,
+        )
+    except publication.PublicationError as exc:
+        _raise_scheduler_error(
+            kind=_publication_error_kind(exc.status_code),
+            code=exc.code,
+            detail=str(exc),
+            public_context=exc.context or None,
+        )
+    return await publication.publication_state(
+        db,
+        current_user.organization_id,
+        now_utc=now,
+    )
+
+
+@router.put("/publication/settings", response_model=schemas.SchedulerPublicationRead)
+async def update_publication_settings(
+    payload: schemas.SchedulerPublicationSettingsUpdate,
+    db: deps.DbSession,
+    current_user: deps.AdminActor,
+) -> dict:
+    """Turn Publish by periods on or off for this school."""
+    now = _now()
+    try:
+        await publication.set_publish_by_periods(
+            db,
+            current_user.organization_id,
+            enabled=payload.enabled,
+            changed_by_membership_id=current_user.membership_id,
+            now_utc=now,
+        )
+    except publication.PublicationError as exc:
+        _raise_scheduler_error(
+            kind=_publication_error_kind(exc.status_code),
+            code=exc.code,
+            detail=str(exc),
+            public_context=exc.context or None,
+        )
+    return await publication.publication_state(
+        db,
+        current_user.organization_id,
+        now_utc=now,
+    )
 
 
 @router.post(
@@ -138,7 +221,7 @@ async def generate_schedule(
 async def get_generation_job(
     job_id: int,
     db: deps.DbSession,
-    current_user: deps.ActiveActor,
+    current_user: deps.AdminActor,
 ) -> dict:
     """Phase, result and summary of one generation request."""
     return await _job_payload(db, current_user.organization_id, job_id)
@@ -170,7 +253,7 @@ async def cancel_generation_job(
 )
 async def get_current_proposal(
     db: deps.DbSession,
-    current_user: deps.ActiveActor,
+    current_user: deps.AdminActor,
 ) -> dict:
     """Current pending proposal with product metrics and warnings."""
     proposal = await queries.current_proposal(db, current_user.organization_id)
@@ -191,7 +274,7 @@ async def get_current_proposal(
 async def get_proposal_diff(
     proposal_id: int,
     db: deps.DbSession,
-    current_user: deps.ActiveActor,
+    current_user: deps.AdminActor,
 ) -> dict:
     """Physical changes and modular projection updates, separated."""
     diff = await queries.proposal_diff(db, current_user.organization_id, proposal_id)
@@ -293,7 +376,7 @@ async def reject_proposal_endpoint(
 )
 async def list_deadline_authorizations(
     db: deps.DbSession,
-    current_user: deps.ActiveActor,
+    current_user: deps.AdminActor,
 ) -> dict:
     """List classes authorized to be scheduled past preferred_end_date."""
     items = await scheduler_deadline_authorization_service.list_authorizations(

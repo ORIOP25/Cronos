@@ -76,6 +76,7 @@ const dayNumber = (dateStr) => (typeof dateStr === 'string' ? dateStr.slice(8, 1
 
 const MAX_CREATE_SUBJECTS = 2
 const EMPTY_WEEK_OFFERS = []
+const UNPUBLISHED_DAY_LABEL = 'Dia ainda não publicado'
 
 const createAriaLabel = (date, time, subjects = []) => {
   const base = `Criar aula, ${formatWeekday(date)} ${dayNumber(date)}, ${time}`
@@ -317,6 +318,7 @@ const SlotCell = ({
   createSlot = null,
   onCreateLesson,
   onSelectReason,
+  unpublishedDay = false,
 }) => {
   const hasLessons = Array.isArray(slotEntries) && slotEntries.length > 0
   if (!hasLessons && roleEntries.length === 0) {
@@ -357,7 +359,11 @@ const SlotCell = ({
       )
     }
     return (
-      <td className="week-grid__cell week-grid__empty">
+      <td
+        className="week-grid__cell week-grid__empty"
+        title={unpublishedDay ? UNPUBLISHED_DAY_LABEL : undefined}
+        aria-label={unpublishedDay ? UNPUBLISHED_DAY_LABEL : undefined}
+      >
         <span>—</span>
       </td>
     )
@@ -617,6 +623,7 @@ const WeekGrid = ({
   onCreateLesson,
   createMode = false,
   weekOffers = EMPTY_WEEK_OFFERS,
+  publishedUntil = null,
 }) => {
   const [reasonKey, setReasonKey] = useState(null)
   const {
@@ -744,6 +751,11 @@ const WeekGrid = ({
               const versionLabel = version?.effectiveDate
                 ? `Nova grelha em vigor a partir de ${formatDate(version.effectiveDate)}`
                 : ''
+              const dayUnpublished = Boolean(
+                publishedUntil
+                && dayDateMap[d]
+                && dayDateMap[d] > publishedUntil
+              )
               return (
                 <th
                   key={d}
@@ -772,6 +784,14 @@ const WeekGrid = ({
                       Estágio
                     </span>
                   ) : null}
+                  {dayUnpublished ? (
+                    <span
+                      className="badge text-bg-secondary week-grid__unpublished-badge"
+                      title={UNPUBLISHED_DAY_LABEL}
+                    >
+                      Por publicar
+                    </span>
+                  ) : null}
                 </th>
               )
             })}
@@ -795,6 +815,11 @@ const WeekGrid = ({
                 {activeDays.map(dayIdx => {
                   const slotEntries = slotMap[`${dayIdx}:${time}`] ?? []
                   const date = dayDateMap[dayIdx] ?? ''
+                  const dayUnpublished = Boolean(
+                    publishedUntil
+                    && date
+                    && date > publishedUntil
+                  )
                   const endTime = dayEndTimes[dayIdx]?.[time]
                   const offerSlot = createMode ? offerMap.get(`${date}:${time}`) : null
                   const possibleOffers = offerSlot ? offerSlot.offers.filter(hasPossibleOffer) : []
@@ -843,6 +868,7 @@ const WeekGrid = ({
                       createSlot={createSlot}
                       onCreateLesson={onCreateLesson}
                       onSelectReason={(key) => setReasonKey((current) => (current === key ? null : key))}
+                      unpublishedDay={dayUnpublished}
                     />
                   )
                 })}

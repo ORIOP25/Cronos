@@ -13,7 +13,7 @@ from app import models
 from app.core.text import has_nul_byte
 from app.db.tenant import set_async_tenant_context
 from app.scheduler.domain.public_timetable import public_week_slots
-from app.scheduler.infrastructure import operations
+from app.scheduler.infrastructure import operations, publication
 from app.services import grid_version_service
 
 
@@ -23,6 +23,14 @@ class PublicTimetableUnavailable(Exception):
 
 class PublicClassNotFound(Exception):
     """The class does not belong to this school or is archived."""
+
+
+def _slot_in_visible_period(slot: dict, visible: publication.VisibleUntil) -> bool:
+    value = slot.get("date")
+    if value is None:
+        return False
+    day = value if isinstance(value, date) else date.fromisoformat(str(value))
+    return visible.includes(day)
 
 
 async def _school_for(db: AsyncSession, token: str) -> int:
@@ -84,6 +92,7 @@ async def timetable_summary(db: AsyncSession, token: str) -> dict:
         )
     ).all()
     timeslots = await _school_timeslots(db, organization_id)
+    visible = await publication.visible_until(db, organization_id)
     return {
         "school_name": school_name,
         "start_date": year.start_date if year else None,
@@ -98,6 +107,8 @@ async def timetable_summary(db: AsyncSession, token: str) -> dict:
             }
             for slot in timeslots
         ],
+        "publish_by_periods_enabled": visible.enabled,
+        "published_until": visible.published_until,
     }
 
 
@@ -115,4 +126,7 @@ async def class_week(db: AsyncSession, token: str, class_id: int, week_start: da
     slots = await operations.week_schedule(
         db, organization_id, week_start=week_start, class_id=class_id, teacher_id=None
     )
+    visible = await publication.visible_until(db, organization_id)
+    if slots and visible.enabled:
+        slots = [slot for slot in slots if _slot_in_visible_period(slot, visible)]
     return public_week_slots(slots or [])

@@ -1984,6 +1984,9 @@ class OrganizationSettings(Base):
     lesson_approval_enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
     )
+    publish_by_periods_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -2066,6 +2069,7 @@ class SchedulerSchoolYearState(Base):
         default=SchoolYearPublicationState.UNPUBLISHED,
     )
     active_schedule_version_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    published_until: Mapped[date_type | None] = mapped_column(Date, nullable=True)
     scheduler_state_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     input_revision: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")

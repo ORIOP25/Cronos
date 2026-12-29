@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import models
+from app.scheduler.infrastructure import publication
 from app.scheduler.infrastructure.models import SchedulerVersionV1
 
 
@@ -48,7 +49,10 @@ async def teacher_schedule_horizon(db: AsyncSession, organization_id: int) -> di
             SchedulerVersionV1.status == "ACTIVE",
         )
     )
+    visible = await publication.visible_until(db, organization_id)
     return {
         **horizon,
         "active_generation_id": f"v1-{version_id}" if version_id is not None else None,
+        "publish_by_periods_enabled": visible.enabled,
+        "published_until": visible.published_until,
     }

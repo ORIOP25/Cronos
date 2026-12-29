@@ -1,6 +1,6 @@
 """Endpoints for school role types, teacher roles and role parameters."""
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Query
@@ -8,6 +8,7 @@ from fastapi import APIRouter, Query
 from app import schemas
 from app.api import deps
 from app.core.exceptions import AppError
+from app.scheduler.infrastructure import publication
 from app.services import role_service, settings_service
 
 router = APIRouter()
@@ -118,6 +119,17 @@ def _authorize_teacher_roles_reader(current_user: deps.Actor, teacher_id: int) -
         )
 
 
+def _role_entry_in_visible_period(
+    entry: schemas.TeacherRoleWeekEntry,
+    week_start: date,
+    visible: publication.VisibleUntil,
+) -> bool:
+    day = entry.date
+    if day is None and entry.day_of_week is not None:
+        day = week_start + timedelta(days=entry.day_of_week)
+    return day is not None and visible.includes(day)
+
+
 @teacher_roles_router.get(
     "/{teacher_id}/roles",
     response_model=list[schemas.TeacherRoleRead],
@@ -154,12 +166,26 @@ async def read_teacher_role_week(
     current_user: deps.ActiveActor,
 ):
     _authorize_teacher_roles_reader(current_user, teacher_id)
-    return await role_service.teacher_role_week(
+    is_admin = deps.user_has_admin_capability(current_user)
+    visible = (
+        None if is_admin else await publication.visible_until(db, current_user.organization_id)
+    )
+    max_date = visible.published_until if visible is not None and visible.enabled else None
+    result = await role_service.teacher_role_week(
         db,
         organization_id=current_user.organization_id,
         teacher_id=teacher_id,
         week_start=week_start,
+        max_date=max_date,
     )
+    if visible is None or not visible.enabled:
+        return result
+    entries = [
+        entry
+        for entry in result.entries
+        if _role_entry_in_visible_period(entry, result.week_start, visible)
+    ]
+    return result.model_copy(update={"entries": entries})
 
 
 @teacher_roles_router.post(

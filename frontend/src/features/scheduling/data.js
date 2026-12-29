@@ -385,6 +385,55 @@ export const useLessonEdits = (enabled = false) => {
   })
 }
 
+const PUBLICATION_QUERIES = [
+  'scheduler-publication',
+  'scheduler-status',
+  'weekSchedule',
+  'teacherScheduleHorizon',
+  'teacher-role-week',
+  'lesson-edits',
+  'occurrences',
+  'dashboard',
+]
+
+export const useSchedulerPublication = (enabled = true, until = null) => {
+  const apiClient = useApiClient()
+  const orgId = useOrganization().organization?.id
+  const { isLoaded } = useAuth()
+  return useQuery({
+    queryKey: orgQueryKey('scheduler-publication', orgId, until ?? null),
+    queryFn: async () => apiClient.get('/scheduler/publication', {
+      params: until ? { until } : undefined,
+    }),
+    enabled: Boolean(orgId) && isLoaded && Boolean(enabled),
+    ...DYNAMIC_OPTS,
+  })
+}
+
+export const useSetPublication = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+  return useMutation({
+    mutationFn: async (payload) => apiClient.post('/scheduler/publication', payload),
+    onSuccess: () => {
+      void invalidateOrgQueries(queryClient, orgId, PUBLICATION_QUERIES)
+    },
+  })
+}
+
+export const useSetPublicationSettings = () => {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+  return useMutation({
+    mutationFn: async (payload) => apiClient.put('/scheduler/publication/settings', payload),
+    onSuccess: () => {
+      void invalidateOrgQueries(queryClient, orgId, PUBLICATION_QUERIES)
+    },
+  })
+}
+
 export const useDeadlineAuthorizations = (enabled = true) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id

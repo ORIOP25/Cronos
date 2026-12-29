@@ -126,6 +126,13 @@ async def _sync_school_year_and_record_settings_changes(
         )
         school_year.start_date = settings.school_start_date
         school_year.hard_end_date = settings.school_hard_end_date
+        state = await state_service.get_state(organization_id, school_year.id, for_update=True)
+        if (
+            state is not None
+            and state.published_until is not None
+            and state.published_until > settings.school_hard_end_date
+        ):
+            state.published_until = settings.school_hard_end_date
 
     with db.no_autoflush:  # NOSONAR - AsyncSession.no_autoflush is a context manager property
         await _apply_preferred_end_date(db, organization_id, school_year, preferred_end_date)

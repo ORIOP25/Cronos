@@ -199,6 +199,19 @@ PUBLIC_ERROR_CATALOG: dict[str, dict[str, Any]] = {
     "duplicate_timeslot": {
         "message": "A disponibilidade contém um horário duplicado.",
     },
+    "publication_not_enabled": {
+        "message": "Ligue primeiro a opção Publicar por períodos.",
+    },
+    "publication_no_schedule": {"message": "Aprove primeiro um horário."},
+    "publication_proposal_pending": {"message": "Aprove ou rejeite primeiro a proposta."},
+    "publication_generation_active": {"message": "Aguarde que a geração termine."},
+    "publication_week_started": {"message": "Esta semana já começou."},
+    "publication_date_out_of_range": {
+        "message": "Escolha uma data dentro do período permitido.",
+    },
+    "publication_conflict": {
+        "message": "O último dia publicado mudou entretanto. Atualize e tente novamente.",
+    },
     "proposal_preview_forbidden": {"message": "Só a direção pode ver a proposta pendente."},
     "proposal_not_found": {"message": "Proposta não encontrada."},
     "INTERNSHIP_FLOW_INVALID": {

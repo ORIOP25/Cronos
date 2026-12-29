@@ -11,6 +11,7 @@ import { useOrganization } from '@clerk/react'
 import PageHeader from '../components/PageHeader'
 import ClassHoursSection from '../features/schoolConfig/ClassHoursSection'
 import LessonSwitchesSection from '../features/schoolConfig/LessonSwitchesSection'
+import PublicationSection from '../features/schoolConfig/PublicationSection'
 import FreeRoomsSection from '../features/schoolConfig/FreeRoomsSection'
 import PublicTimetableSection from '../features/schoolConfig/PublicTimetableSection'
 import SchedulePrioritiesSection from '../features/schoolConfig/SchedulePrioritiesSection'
@@ -31,6 +32,7 @@ const TAB_DEFINITIONS = [
   { key: 'roles', label: 'Cargos e reuniões', heading: 'Cargos e reuniões', component: RolesMeetingsSection },
   { key: 'priorities', label: 'Prioridades do horário', heading: 'Prioridades do horário', component: SchedulePrioritiesSection },
   { key: 'lesson-switches', label: 'Sumários e aprovação', heading: 'Sumários e aprovação de aulas', component: LessonSwitchesSection },
+  { key: 'publication', label: 'Publicar por períodos', heading: 'Publicar por períodos', component: PublicationSection },
   { key: 'public-timetable', label: 'Horário público', heading: 'Horário público', component: PublicTimetableSection },
   { key: 'free-rooms', label: 'Salas livres', heading: 'Salas livres', component: FreeRoomsSection },
 ]

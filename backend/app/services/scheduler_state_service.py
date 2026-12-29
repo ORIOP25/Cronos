@@ -179,6 +179,7 @@ class SchedulerStateService:
         state = await self._require_locked_state(organization_id, school_year_id)
         state.school_year_publication_state = models.SchoolYearPublicationState.UNPUBLISHED
         state.active_schedule_version_id = None
+        state.published_until = None
         state.approved_scheduler_state_version = None
         state.reset_by_membership_id = reset_by_membership_id
         state.reset_at = reset_at or datetime.now(UTC)

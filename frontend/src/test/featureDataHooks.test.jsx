@@ -77,8 +77,11 @@ import {
   useRemoveLesson,
   useRevokeDeadlineAuthorization,
   useScheduleDiff,
+  useSchedulerPublication,
   useSchedulerStatus,
   useScheduleTaskStatus,
+  useSetPublication,
+  useSetPublicationSettings,
   useTeacherScheduleHorizon,
   useUndoLessonEdit,
   useWeekOffers,
@@ -1271,6 +1274,58 @@ describe('vertical feature data hooks', () => {
       ['schedule-diff', 'org-a'],
       ['weekSchedule', 'org-a'],
       ['scheduler-job', 'org-a', 22],
+    ]))
+  })
+
+  it('reads the publication state with and without a target date', async () => {
+    apiClient.get.mockResolvedValue({ enabled: true, published_until: null })
+    const { queryClient, wrapper } = createHarness()
+    const read = renderHook(() => useSchedulerPublication(), { wrapper })
+    await waitFor(() => expect(read.result.current.isSuccess).toBe(true))
+    expect(apiClient.get).toHaveBeenLastCalledWith('/scheduler/publication', { params: undefined })
+    expect(queryClient.getQueryCache().getAll().map(({ queryKey }) => queryKey))
+      .toContainEqual(['scheduler-publication', 'org-a', null])
+
+    const targeted = renderHook(() => useSchedulerPublication(true, '2026-04-07'), { wrapper })
+    await waitFor(() => expect(targeted.result.current.isSuccess).toBe(true))
+    expect(apiClient.get).toHaveBeenLastCalledWith('/scheduler/publication', {
+      params: { until: '2026-04-07' },
+    })
+    expect(queryClient.getQueryCache().getAll().map(({ queryKey }) => queryKey))
+      .toContainEqual(['scheduler-publication', 'org-a', '2026-04-07'])
+  })
+
+  it('publishes and changes the option while refreshing every visibility-dependent read', async () => {
+    const { queryClient, wrapper } = createHarness()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const publish = renderHook(() => useSetPublication(), { wrapper })
+    const settings = renderHook(() => useSetPublicationSettings(), { wrapper })
+
+    await act(() => publish.result.current.mutateAsync({
+      published_until: '2026-04-07',
+      expected_published_until: '2026-03-08',
+    }))
+    expect(apiClient.post).toHaveBeenCalledWith('/scheduler/publication', {
+      published_until: '2026-04-07',
+      expected_published_until: '2026-03-08',
+    })
+    expect(invalidate.mock.calls.map(([options]) => options.queryKey)).toEqual(expect.arrayContaining([
+      ['scheduler-publication', 'org-a'],
+      ['scheduler-status', 'org-a'],
+      ['weekSchedule', 'org-a'],
+      ['teacherScheduleHorizon', 'org-a'],
+      ['teacher-role-week', 'org-a'],
+    ]))
+
+    invalidate.mockClear()
+    await act(() => settings.result.current.mutateAsync({ enabled: true }))
+    expect(apiClient.put).toHaveBeenCalledWith('/scheduler/publication/settings', { enabled: true })
+    expect(invalidate.mock.calls.map(([options]) => options.queryKey)).toEqual(expect.arrayContaining([
+      ['scheduler-publication', 'org-a'],
+      ['scheduler-status', 'org-a'],
+      ['weekSchedule', 'org-a'],
+      ['teacherScheduleHorizon', 'org-a'],
+      ['teacher-role-week', 'org-a'],
     ]))
   })
 

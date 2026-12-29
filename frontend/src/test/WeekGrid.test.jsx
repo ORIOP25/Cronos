@@ -1059,6 +1059,61 @@ describe('WeekGrid clean copy and labels (S4)', () => {
   })
 })
 
+describe('WeekGrid publication cut', () => {
+  const mondaySlot = {
+    ...baseSlot,
+    scheduler_lesson_id: 701,
+    date: '2026-04-20',
+    timeslot: { id: 20, day_of_week: 0, start_time: '09:00', end_time: '10:00' },
+  }
+  const weekTimeslots = [
+    { id: 20, day_of_week: 0, start_time: '09:00', end_time: '10:00' },
+    { id: 21, day_of_week: 1, start_time: '09:00', end_time: '10:00' },
+    { id: 22, day_of_week: 2, start_time: '09:00', end_time: '10:00' },
+  ]
+
+  it('marks the days after publishedUntil and explains their empty cells', () => {
+    render(
+      <WeekGrid
+        slots={[mondaySlot]}
+        isLoading={false}
+        baseTimeslots={weekTimeslots}
+        weekStart="2026-04-20"
+        publishedUntil="2026-04-20"
+      />,
+    )
+
+    const headers = screen.getAllByRole('columnheader')
+    const dayHeader = (weekday) => headers.find((header) => (
+      header.getAttribute('aria-label')?.startsWith(weekday)
+    ))
+    expect(within(dayHeader('Segunda')).queryByText('Por publicar')).not.toBeInTheDocument()
+    expect(within(dayHeader('Terça')).getByText('Por publicar')).toBeInTheDocument()
+    expect(within(dayHeader('Quarta')).getByText('Por publicar')).toBeInTheDocument()
+
+    const unavailableCells = screen.getAllByRole('cell', { name: 'Dia ainda não publicado' })
+    expect(unavailableCells).toHaveLength(2)
+    unavailableCells.forEach((cell) => {
+      expect(cell).toHaveAttribute('title', 'Dia ainda não publicado')
+    })
+    expect(screen.getAllByText('—')).toHaveLength(2)
+  })
+
+  it('does not mark days without publishedUntil', () => {
+    render(
+      <WeekGrid
+        slots={[mondaySlot]}
+        isLoading={false}
+        baseTimeslots={weekTimeslots}
+        weekStart="2026-04-20"
+      />,
+    )
+
+    expect(screen.queryByText('Por publicar')).not.toBeInTheDocument()
+    expect(screen.queryByRole('cell', { name: 'Dia ainda não publicado' })).not.toBeInTheDocument()
+  })
+})
+
 describe('WeekGrid create lesson on an empty hour', () => {
   const mondaySlot = {
     ...baseSlot,

@@ -42,6 +42,13 @@ const PRESENTATIONS = {
   INTERNSHIP_FLOW_INVALID: { title: 'Dados do fluxo inválidos', message: 'Verifique o ano letivo, as datas e se selecionou apenas turmas ativas da escola.' },
   teacher_competency_missing: { title: 'Competência não atribuída', message: 'O professor não tem competência para lecionar esta disciplina.' },
   duplicate_timeslot: { title: 'Horário repetido', message: 'A disponibilidade contém um horário duplicado. Reveja os horários e tente novamente.' },
+  publication_not_enabled: { title: 'Publicar por períodos', message: 'Ligue primeiro a opção Publicar por períodos.' },
+  publication_no_schedule: { title: 'Sem horário aprovado', message: 'Aprove primeiro um horário.' },
+  publication_proposal_pending: { title: 'Proposta por decidir', message: 'Aprove ou rejeite primeiro a proposta.' },
+  publication_generation_active: { title: 'Geração em curso', message: 'Aguarde que a geração termine.' },
+  publication_week_started: { title: 'Semana já começou', message: 'Esta semana já começou.' },
+  publication_date_out_of_range: { title: 'Data fora do período', message: 'Escolha uma data dentro do período permitido.' },
+  publication_conflict: { title: 'O último dia publicado mudou', message: 'O último dia publicado mudou entretanto. Atualize e tente novamente.', retryable: true },
   LEGAL_ACCEPTANCE_REQUIRED: { title: 'Aceitação necessária', message: 'A organização deve aceitar os documentos legais antes de continuar.' },
   FOUNDATION_REQUIRED: { title: 'Configuração ainda não concluída', message: 'Conclua a configuração inicial da escola antes de continuar.' },
 }
