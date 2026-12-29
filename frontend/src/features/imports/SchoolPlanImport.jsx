@@ -3,7 +3,9 @@ import { Link } from 'react-router-dom'
 import { toast } from 'react-hot-toast'
 import { CAlert, CBadge, CButton, CFormInput, CFormSelect, CSpinner } from '@coreui/react'
 import { useAttemptScope } from '../../hooks/useAttemptScope'
+import { useShowMore } from '../../hooks/useShowMore'
 import { getApiErrorMessage } from '../../utils/apiErrors'
+import ProgressiveDetails from '../../components/ProgressiveDetails'
 import AvailabilityProposalImport from './AvailabilityProposalImport'
 import { useCommitSchoolWorkbook, useValidateSchoolWorkbook } from './data'
 
@@ -173,6 +175,7 @@ export default function SchoolPlanImport({ file, onRemove, onLockChange }) {
   const [committed, setCommitted] = useState(null)
   const [jointQuestions, setJointQuestions] = useState([])
   const [phase, setPhase] = useState('checking') // the first check starts on mount
+  const changesMore = useShowMore(validation?.changes?.length ?? 0)
 
   const key = JSON.stringify(answersBody(answers))
   const busy = phase !== null
@@ -333,12 +336,24 @@ export default function SchoolPlanImport({ file, onRemove, onLockChange }) {
               <h4 className="h6">O que muda</h4>
               <ChangeBadges counts={validation.change_counts} />
               {validation.changes.length > 0 && (
-                <details className="context-details mb-3">
-                  <summary>Ver o detalhe das alterações</summary>
+                <ProgressiveDetails className="context-details mb-3" summary="Ver o detalhe das alterações">
                   <ul className="mb-0 mt-2">
-                    {validation.changes.map((change, index) => <li key={`${change.kind}-${index}`}>{describeChange(change)}</li>)}
+                    {validation.changes.slice(0, changesMore.visibleCount).map((change, index) => <li key={`${change.kind}-${index}`}>{describeChange(change)}</li>)}
                   </ul>
-                </details>
+                  {changesMore.hasMore && (
+                    <CButton
+                      type="button"
+                      color="secondary"
+                      variant="outline"
+                      size="sm"
+                      className="mt-2"
+                      aria-label="Mostrar mais alterações"
+                      onClick={changesMore.showMore}
+                    >
+                      Mostrar mais
+                    </CButton>
+                  )}
+                </ProgressiveDetails>
               )}
             </>
           )}

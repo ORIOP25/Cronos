@@ -194,7 +194,6 @@ class _ScopeState:
     days: dict[int, Any] = field(default_factory=dict)
     threshold_counts: dict[int, Any] = field(default_factory=dict)
     minimum_shortfalls: list[Any] = field(default_factory=list)
-    room_pairs: dict[tuple[int, int], dict[int, list[Any]]] = field(default_factory=dict)
     # Starts of blocks shorter than the requested size.
     short_blocks: list[Any] = field(default_factory=list)
 
@@ -716,9 +715,6 @@ def _add_assignment_options(state, assignment_id, row):
             )
             state.room_choice[(assignment_id, period, room_id)] = variable
             room_variables[room_id] = variable
-            for class_id in assignment.class_ids:
-                pair = (class_id, assignment.subject_id)
-                state.room_pairs.setdefault(pair, {}).setdefault(room_id, []).append(variable)
         model.Add(sum(room_variables.values()) == state.x[key])
         if row.last_window:
             state.last[key] = model.NewBoolVar(f"l_{assignment_id}_{period.start_utc.isoformat()}")
@@ -2342,10 +2338,15 @@ def _evidence_order(record: _StageRecord) -> tuple:
 
 def _room_continuity_expression(state: _ScopeState) -> Any:
     """Exact room count while temporal choices are still free in one scope."""
-    pairs = {
-        pair: {room: list(values) for room, values in rooms.items()}
-        for pair, rooms in state.room_pairs.items()
-    }
+    pairs: dict[tuple[int, int], dict[int, list[Any]]] = {}
+    for assignment_id, row in sorted(state.scope.assignments.items()):
+        assignment = state.assignment_by_id[assignment_id]
+        for period in row.periods:
+            for room_id in state.rooms_of[(assignment_id, period)]:
+                variable = state.room_choice[(assignment_id, period, room_id)]
+                for class_id in assignment.class_ids:
+                    pair = (class_id, assignment.subject_id)
+                    pairs.setdefault(pair, {}).setdefault(room_id, []).append(variable)
     for lesson in state.snapshot.protected_lessons:
         assignment = state.assignment_by_id.get(lesson.assignment_id)
         if assignment is not None:
@@ -2454,6 +2455,7 @@ def _solve_scope(
 
     if should_cancel is not None and should_cancel():
         return STATUS_CANCELLED, None, records, "CANCELLED"
+    model.remove_all_names()
     pre_solve_budget = deadline - monotonic()
     if pre_solve_budget > MIN_STAGE_SECONDS:
         model.Minimize(0)
@@ -2558,6 +2560,9 @@ def _solve_scope(
         subordinate.append((STAGE_SUBJECT_TOGETHER, subject_together, None))
     if optimize_room_continuity:
         subordinate.append((STAGE_ROOM_CHANGES, _room_continuity_expression(state), None))
+    if subordinate or selections is None:
+        # Subordinate expressions may have created named auxiliary variables.
+        model.remove_all_names()
     if not subordinate and selections is None:
         remaining = deadline - monotonic()
         if remaining <= MIN_STAGE_SECONDS:
@@ -2734,6 +2739,7 @@ def _optimize_rooms(
         continuity_expressions.append(excess)
 
     diagnostics.model_built("ROOMS", model)
+    model.remove_all_names()
     solver = cp_model.CpSolver()
     solver.parameters.num_search_workers = num_workers
     solver.parameters.random_seed = random_seed

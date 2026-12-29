@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import BulkImport from '../pages/BulkImport'
@@ -243,8 +243,13 @@ function renderClass(data) {
 }
 
 describe('class page hours before Cronos', () => {
+  const openSubject = () => fireEvent.click(screen.getByText('Programação').closest('summary'))
+
   it('shows the hours and the date only on the module that has them', () => {
     renderClass(classData('2026-10-18', 12.5))
+    expect(screen.queryByText('12 h 30 min antes do Cronos, até 18/10/2026')).not.toBeInTheDocument()
+
+    openSubject()
 
     expect(screen.getByText('12 h 30 min antes do Cronos, até 18/10/2026')).toBeInTheDocument()
     expect(screen.getAllByText(/antes do Cronos/)).toHaveLength(1)
@@ -252,12 +257,14 @@ describe('class page hours before Cronos', () => {
 
   it('shows the hours alone when the first timetable does not exist yet', () => {
     renderClass(classData(null, 10))
+    openSubject()
 
     expect(screen.getByText('10 h antes do Cronos')).toBeInTheDocument()
   })
 
   it('reads the hours in hours and minutes, like the import preview', () => {
     renderClass(classData(null, 740 / 60))
+    openSubject()
 
     expect(screen.getByText('12 h 20 min antes do Cronos')).toBeInTheDocument()
   })

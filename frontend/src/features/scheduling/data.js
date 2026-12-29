@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useApiClient } from '../../ApiClientContext'
 import { invalidatePreparationQueries } from '../readiness/data'
-import { invalidateOrgQueries, orgQueryKey } from '../queryKeys'
+import { EPHEMERAL_GC_TIME, HEAVY_GC_TIME, invalidateOrgQueries, orgQueryKey } from '../queryKeys'
 import { getApiErrorCode } from '../../utils/apiErrors'
 import { useOrganization, useAuth } from '@clerk/react'
 
@@ -62,6 +62,7 @@ export const useScheduleDiff = (draftId, enabled = true) => {
     },
     enabled: Boolean(orgId) && Boolean(draftId) && enabled,
     ...DYNAMIC_OPTS,
+    gcTime: EPHEMERAL_GC_TIME,
   })
 }
 
@@ -207,6 +208,7 @@ export const useWeekSchedule = (classId, teacherId, weekStart, proposalId = null
       return apiClient.get('/schedule/week', { params })
     },
     enabled,
+    gcTime: HEAVY_GC_TIME,
   })
 }
 
@@ -237,6 +239,7 @@ export const useLessonPlaces = (lessonId, weekStart) => {
     },
     enabled: Boolean(orgId) && Boolean(lessonId) && Boolean(weekStart),
     staleTime: 0,
+    gcTime: EPHEMERAL_GC_TIME,
   })
 }
 
@@ -299,6 +302,7 @@ export const useClassOffers = ({ classId, date, startTime, endTime } = {}) => {
     }),
     enabled: Boolean(orgId) && Boolean(classId) && Boolean(date) && Boolean(startTime) && Boolean(endTime),
     staleTime: 0,
+    gcTime: EPHEMERAL_GC_TIME,
   })
 }
 
@@ -364,6 +368,7 @@ export const useLessonEdits = (enabled = false) => {
     queryFn: async () => apiClient.get('/lesson-edits'),
     enabled: Boolean(orgId) && Boolean(enabled),
     staleTime: 0,
+    gcTime: EPHEMERAL_GC_TIME,
   })
 }
 

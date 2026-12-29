@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef } from 'react'
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
 import { useAuth, useOrganization } from '@clerk/react'
+import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'react-hot-toast'
 
 import { setClerkTokenGetter } from './apiClient'
@@ -47,8 +48,10 @@ import DefaultLayout from './components/DefaultLayout'
 import { ROUTE_MY_SCHEDULES } from './roleAccess'
 import { PageLoader, RequireAdmin, RequireFoundationAdmin, RequireAuth, RequireGuide, RequireTeacher } from './routeGuards'
 import { clearStorageKeys } from './utils/expiringStorage'
+import { removeOrgQueries } from './features/queryKeys'
 
 function useStorageScopeCleanup(userId, isSignedIn, organizationId) {
+  const queryClient = useQueryClient()
   const previousUserId = useRef(userId)
   const previousOrganizationId = useRef(organizationId)
   useEffect(() => {
@@ -61,11 +64,12 @@ function useStorageScopeCleanup(userId, isSignedIn, organizationId) {
     }
     if (organizationChanged) {
       clearStorageKeys(localStorage, (key) => key.includes(`:org:${previousOrganization}`) || key.endsWith(`-org-${previousOrganization}`))
+      removeOrgQueries(queryClient, previousOrganization)
     }
     if (userChanged || organizationChanged) toast.removeAll()
     previousUserId.current = userId
     previousOrganizationId.current = organizationId
-  }, [isSignedIn, organizationId, userId])
+  }, [isSignedIn, organizationId, queryClient, userId])
 }
 
 function App() {

@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useApiClient } from '../../ApiClientContext'
 import { invalidatePreparationQueries } from '../readiness/data'
-import { invalidateOrgQueries, orgQueryKey } from '../queryKeys'
+import { EPHEMERAL_GC_TIME, HEAVY_GC_TIME, invalidateOrgQueries, orgQueryKey } from '../queryKeys'
 import { useOrganization, useAuth } from '@clerk/react'
 import { addDays } from '../../utils/formatUtils'
 
@@ -357,6 +357,7 @@ export const useCourseDetails = (courseId) => {
     },
     enabled: Boolean(orgId) && Boolean(courseId),
     ...SEMI_STATIC_OPTS,
+    gcTime: HEAVY_GC_TIME,
   })
 }
 
@@ -505,6 +506,7 @@ export const useClassDetails = (classId) => {
     },
     enabled: Boolean(orgId) && Boolean(classId),
     ...SEMI_STATIC_OPTS,
+    gcTime: HEAVY_GC_TIME,
   })
 }
 
@@ -577,6 +579,7 @@ export const useClassAvailability = ({ classId, onDate, buildingId, enabled = tr
     enabled: Boolean(orgId) && Boolean(classId) && enabled,
     staleTime: 1000 * 60 * 5,
     refetchOnWindowFocus: false,
+    gcTime: HEAVY_GC_TIME,
   })
 }
 
@@ -640,6 +643,7 @@ export const useClassSubjects = (classId) => {
     enabled: Boolean(orgId) && Boolean(classId),
     staleTime: 1000 * 60 * 5,
     refetchOnWindowFocus: false,
+    gcTime: HEAVY_GC_TIME,
   })
 }
 
@@ -658,6 +662,7 @@ export const useAvailableSubjects = (classId) => {
     },
     enabled: Boolean(orgId) && Boolean(classId),
     staleTime: 1000 * 60 * 5,
+    gcTime: HEAVY_GC_TIME,
   })
 }
 
@@ -676,6 +681,7 @@ export const useEligibleTeachers = (subjectId) => {
     },
     enabled: Boolean(orgId) && Boolean(subjectId),
     staleTime: 1000 * 60 * 5,
+    gcTime: EPHEMERAL_GC_TIME,
   })
 }
 
@@ -795,6 +801,7 @@ export const useJointCandidates = (subjectId, classId, groupId = null, includeSo
     },
     enabled: Boolean(orgId) && Boolean(subjectId) && Boolean(classId),
     staleTime: 1000 * 60 * 5,
+    gcTime: EPHEMERAL_GC_TIME,
   })
 }
 

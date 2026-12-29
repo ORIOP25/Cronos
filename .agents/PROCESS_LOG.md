@@ -26,6 +26,7 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 | 28 dez 2026 | Horário por sala, fase 5 S15 (pull request 404) | 1 | Não medidos | 4 h, em paralelo com o resto | 3 | 15 | Nenhum até à entrega |
 | 28 dez 2026 | Falta de uma semana mais rápida, almoço e dia de falta, defeitos vistos no ensaio real (pull request 405) | — | Não medidos | 3 h | 1 | 6, mais 46 da execução semanal pedida à mão | Nenhum até à entrega |
 | 28 dez 2026 | Ensaio final com dados reais, horas das substituições marcadas, guias e fecho, fase 5 S14 e S18 | 2 | Não medidos | 10 h, quase tudo em ensaios de 25 min e nas correções que pediram | 5 | Não medidos antes da entrega | Nenhum até à entrega |
+| 28 dez 2026 | Ganhos rápidos de memória no servidor e no navegador | 4 | Não medidos | Não medidos | 2 | Não medidos antes da entrega | Nenhum até à entrega |
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 
@@ -56,6 +57,7 @@ Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao 
 | 28 dez 2026 | A primeira correção dessas horas estava incompleta, e uma correção seguinte trouxe uma falha nova. Só pararam de aparecer à quarta revisão | Commits `9efd3b6d`, `2de255ba`, `bd3bf83d` e `199a3de3` | 1 | Registado: rever de novo cada correção que muda a mesma regra |
 | 28 dez 2026 | A aceitação da fase 5 usou um ano sem aulas passadas e por isso não viu uma hora a mais. O ensaio no browser, com o ano a meio e sumários em falta, viu-a logo | Testes `test_a_planned_substitution_never_stands_for_a_past_lesson_nobody_logged` e `test_a_lesson_without_a_log_before_logged_ones_still_counts`: falharam antes e passaram depois | 1 | Corrigido com teste. A próxima aceitação deve incluir um ano a meio |
 | 28 dez 2026 | Duas regras de horas aprovadas pelo dono passaram em todos os testes novos, e a revisão ainda achou dez casos por cobrir: aulas conjuntas, módulos que mudaram de professor, dívida e mudança de grelha | Ramo `fix/hand-totals-and-last-hours`, segundo commit | 1 | Registado: numa regra de horas, escrever primeiro os casos de aula conjunta, módulo mudado e hora devolvida |
+| 28 dez 2026 | A revisão encontrou dois `<details>` fechados no painel de propostas que ainda montavam o corpo: a primeira lista de ecrãs só incluiu os quatro locais já conhecidos | Revisão do ramo `perf/memory-quick-wins`, corrigido no commit `8b181473` com testes fechados mais fortes | 1 | Corrigido com teste; a regra de `ProgressiveDetails` já estava no guia |
 
 ## Antes do processo novo
 

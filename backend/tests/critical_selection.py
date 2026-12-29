@@ -54,6 +54,7 @@ UNIT_PATHS: tuple[str, ...] = (
     "tests/unit/test_scheduler_placement_cancellation_v1.py",
     "tests/unit/test_scheduler_annual_cancellation_v1.py",
     "tests/unit/test_scheduler_resource_exclusivity_v1.py",
+    "tests/unit/test_scheduler_memory_quick_wins_v1.py",
     "tests/unit/test_scheduler_progress_domain.py",
     "tests/unit/test_scheduler_debt_domain.py",
     "tests/unit/test_scheduler_module_projection.py",

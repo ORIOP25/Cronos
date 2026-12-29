@@ -51,7 +51,11 @@ import {
   useSaveAvailability,
   useSaveTeacherAvailability,
   useSaveTeacherPresence,
+  useSubstituteDiagnostics,
+  useSubstituteRecommendations,
+  useTeacherAvailability,
   useTeacherPresence,
+  useTeacherProgress,
   useDecideLessonApprovals,
   useLessonApprovals,
   useUpdateOccurrence,
@@ -60,10 +64,12 @@ import {
   lessonEditQueries,
   useApproveDraft,
   useCancelScheduleTask,
+  useClassOffers,
   useCreateLesson,
   useCurrentDraftSummary,
   useDeadlineAuthorizations,
   useGrantDeadlineAuthorizations,
+  useLessonEdits,
   useLessonPlaces,
   useMoveLesson,
   useRejectDraft,
@@ -86,6 +92,7 @@ import {
 import { useLegalStatus } from '../features/legal/data'
 import { usePrevalidation } from '../features/readiness/data'
 import {
+  useAvailabilityHeatmap,
   useSchedulePriorities,
   useUpdateSchedulePriorities,
 } from '../features/schoolConfig/data'
@@ -263,6 +270,66 @@ describe('vertical feature data hooks', () => {
     for (const query of queries) {
       expect(query.options.staleTime, String(query.queryKey)).toBe(300_000)
       expect(query.options.refetchOnWindowFocus, String(query.queryKey)).toBe(false)
+    }
+  })
+
+  it('frees heavy and ephemeral query results sooner after their last screen closes', async () => {
+    const { queryClient, wrapper } = createHarness()
+    renderHook(() => ({
+      week: useWeekSchedule(null, 8, '2026-09-07'),
+      diff: useScheduleDiff(11),
+      lessonPlaces: useLessonPlaces(11, '2026-09-14'),
+      classOffers: useClassOffers({
+        classId: 4,
+        date: '2026-09-15',
+        startTime: '08:30',
+        endTime: '09:30',
+      }),
+      lessonEdits: useLessonEdits(true),
+      occurrences: useOccurrences(),
+      teacherProgress: useTeacherProgress(),
+      teacherAvailability: useTeacherAvailability({ teacherId: 7 }),
+      substituteRecommendations: useSubstituteRecommendations({ occurrenceId: 5 }),
+      substituteDiagnostics: useSubstituteDiagnostics({ occurrenceId: 5 }),
+      progression: useProgression(),
+      classDetails: useClassDetails(11),
+      classSubjects: useClassSubjects(11),
+      availableSubjects: useAvailableSubjects(11),
+      classAvailability: useClassAvailability({ classId: 11 }),
+      courseDetails: useCourseDetails(5),
+      eligibleTeachers: useEligibleTeachers(7),
+      jointCandidates: useJointCandidates(7, 4),
+      heatmap: useAvailabilityHeatmap(),
+    }), { wrapper })
+
+    await waitFor(() => expect(
+      queryClient.getQueryCache().getAll().every((query) => query.state.status === 'success'),
+    ).toBe(true))
+
+    const gcTimeFor = (key) => queryClient.getQueryCache().find({ queryKey: key, exact: true }).options.gcTime
+    const expectations = [
+      [['weekSchedule', 'org-a', null, 8, '2026-09-07'], 120_000],
+      [['schedule-diff', 'org-a', 11], 60_000],
+      [['lesson-places', 'org-a', 11, '2026-09-14'], 60_000],
+      [['lesson-edits', 'org-a', 'offers', 4, '2026-09-15', '08:30', '09:30'], 60_000],
+      [['lesson-edits', 'org-a'], 60_000],
+      [['occurrences', 'org-a', undefined, undefined, undefined, undefined], 120_000],
+      [['teacher-progress', 'org-a'], 120_000],
+      [['teacher-availability', 'org-a', 7, null], 120_000],
+      [['substitute-recommendations', 'org-a', 5], 60_000],
+      [['substitute-diagnostics', 'org-a', 5], 60_000],
+      [['progression', 'org-a'], 120_000],
+      [['classes', 'org-a', 11], 120_000],
+      [['class-subjects', 'org-a', 11], 120_000],
+      [['available-subjects', 'org-a', 11], 120_000],
+      [['class-availability', 'org-a', 11, null], 120_000],
+      [['courses', 'org-a', 5], 120_000],
+      [['eligible-teachers', 'org-a', 7], 60_000],
+      [['joint-candidates', 'org-a', 7, 4, null], 60_000],
+      [['heatmap', 'org-a'], 120_000],
+    ]
+    for (const [key, gcTime] of expectations) {
+      expect(gcTimeFor(key), JSON.stringify(key)).toBe(gcTime)
     }
   })
 

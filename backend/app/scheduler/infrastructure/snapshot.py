@@ -715,6 +715,7 @@ async def load_snapshot(
             }
         )
     )
+    del digest_payload  # Release the digest tree before building the bundle.
     policy = recovery_policy(snapshot) if strategy is SchedulingStrategy.ADAPTIVE_RECOVERY else None
     return SnapshotBundle(
         snapshot=snapshot,

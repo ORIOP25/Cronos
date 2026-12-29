@@ -145,6 +145,9 @@ describe('ClassDetails composition', () => {
     expect(progressCard).toHaveTextContent('42%')
     expect(within(progressCard).getByRole('progressbar', { name: 'Progresso global da turma' })).toHaveAttribute('aria-valuenow', '42')
     expect(progressCard).toHaveTextContent('25/50h')
+    expect(progressCard).not.toHaveTextContent('Módulo 1')
+    const zeta = within(progressCard).getByText('Zeta').closest('details')
+    fireEvent.click(zeta.querySelector('summary'))
     expect(progressCard).toHaveTextContent('Módulo 1')
     expect(screen.getByText('Sem professor')).toBeInTheDocument()
   })
@@ -157,11 +160,12 @@ describe('ClassDetails composition', () => {
     const zeta = within(progressCard).getByText('Zeta').closest('details')
     expect(zeta).not.toBeNull()
     expect(zeta).not.toHaveAttribute('open')
-    expect(within(zeta).getByText('Módulo 1')).not.toBeVisible()
+    expect(within(zeta).queryByText('Módulo 1')).not.toBeInTheDocument()
     fireEvent.click(zeta.querySelector('summary'))
     expect(within(zeta).getByText('Módulo 1')).toBeVisible()
     fireEvent.click(zeta.querySelector('summary'))
     expect(zeta).not.toHaveAttribute('open')
+    expect(within(zeta).getByText('Módulo 1')).not.toBeVisible()
 
     fireEvent.click(screen.getByRole('button', { name: 'Editar progresso' }))
     expect(zeta).toHaveAttribute('open')
@@ -173,6 +177,27 @@ describe('ClassDetails composition', () => {
     fireEvent.change(hours[0], { target: { value: '10' } })
     fireEvent.click(within(progressCard).getByRole('button', { name: 'Guardar alterações' }))
     expect(mutation.mutate).toHaveBeenCalledWith({ classId: 11, progress: [{ module_id: 21, hours_completed: 10 }] }, expect.any(Object))
+  })
+
+  it('mounts module rows only when opened and renders every subject immediately while editing progress', () => {
+    renderClassDetails()
+    const progressCard = screen.getByText('Progresso por Disciplina').closest('.card')
+    const zeta = within(progressCard).getByText('Zeta').closest('details')
+    const algoritmos = within(progressCard).getByText('Algoritmos').closest('details')
+
+    expect(within(progressCard).queryByText('Módulo 1')).not.toBeInTheDocument()
+    expect(within(progressCard).queryByText('Introdução')).not.toBeInTheDocument()
+    expect(within(progressCard).queryAllByRole('spinbutton')).toHaveLength(0)
+
+    fireEvent.click(zeta.querySelector('summary'))
+    expect(within(zeta).getByText('Módulo 1')).toBeVisible()
+    expect(within(zeta).queryByRole('spinbutton')).not.toBeInTheDocument()
+    expect(within(algoritmos).queryByText('Introdução')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Editar progresso' }))
+    expect(within(zeta).getAllByRole('spinbutton')).toHaveLength(2)
+    expect(within(algoritmos).getAllByRole('spinbutton')).toHaveLength(1)
+    expect(within(algoritmos).getByRole('spinbutton', { name: 'Horas de Introdução' })).toHaveValue(null)
   })
 
   it('keeps other disciplines and module values intact while editing a module', () => {
@@ -683,6 +708,9 @@ describe('ClassDetails composition', () => {
     renderClassDetails()
 
     const progressCard = screen.getByText('Progresso por Disciplina').closest('.card')
+    const subject = within(progressCard).getByText('Sem módulos').closest('details')
+    expect(within(subject).queryByText('Nenhum módulo selecionado para esta turma.')).not.toBeInTheDocument()
+    fireEvent.click(subject.querySelector('summary'))
     expect(within(progressCard).getByText('Nenhum módulo selecionado para esta turma.')).toBeInTheDocument()
   })
 
@@ -793,6 +821,9 @@ describe('ClassDetails composition', () => {
 
     renderClassDetails()
 
+    const progressCard = screen.getByText('Progresso por Disciplina').closest('.card')
+    const subject = within(progressCard).getByText('Sem módulos').closest('details')
+    fireEvent.click(subject.querySelector('summary'))
     expect(screen.getByText('Nenhum módulo selecionado para esta turma.')).toBeInTheDocument()
   })
 

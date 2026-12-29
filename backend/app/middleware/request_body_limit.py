@@ -63,6 +63,11 @@ class RequestBodyLimitMiddleware:
             nonlocal next_message
             if next_message < len(messages):
                 message = messages[next_message]
+                messages[next_message] = {
+                    "type": "http.request",
+                    "body": b"",
+                    "more_body": False,
+                }
                 next_message += 1
                 return message
             return {"type": "http.request", "body": b"", "more_body": False}

@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Progression from '../pages/Progression'
@@ -198,8 +198,15 @@ describe('Progressão page', () => {
       renderWithRouter(<Progression />)
 
       expect(await screen.findByText('Não cabe')).toBeInTheDocument()
-      expect(screen.getByTestId('authorize-class-2')).toBeInTheDocument()
+      expect(screen.queryByTestId('authorize-class-2')).not.toBeInTheDocument()
+      expect(screen.queryByText('Módulo 1')).not.toBeInTheDocument()
+      expect(screen.queryByText('Sem professor')).not.toBeInTheDocument()
       expect(screen.queryByTestId('expand-class-2')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByText('12.º B').closest('summary'))
+      expect(screen.getByTestId('authorize-class-2')).toBeInTheDocument()
+      expect(screen.getByText('Módulo 1')).toBeInTheDocument()
+      expect(screen.getByText('Sem professor')).toBeInTheDocument()
     } finally {
       window.matchMedia = originalMatchMedia
     }
