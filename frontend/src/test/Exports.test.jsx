@@ -173,6 +173,9 @@ beforeEach(() => {
     if (url === '/exports/context') {
       return Promise.resolve({ ...BASE_CONTEXT, ...contextExtra, history })
     }
+    if (url === '/exports/eschooling/verify') {
+      return Promise.resolve({ enabled: false })
+    }
     return Promise.reject(new Error(`Unexpected GET ${url}`))
   })
   fetchMock = vi.fn()

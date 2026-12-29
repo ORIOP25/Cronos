@@ -12,7 +12,8 @@ import PageHeader from '../components/PageHeader'
 import FeedbackBanner from '../components/FeedbackBanner'
 import PortugueseDateInput from '../components/PortugueseDateInput'
 import StatePanel from '../components/StatePanel'
-import { useDownloadExportPdf, useExportContext } from '../features/exports/data'
+import EschoolingPanel from '../features/exports/EschoolingPanel'
+import { useDownloadExportPdf, useEschoolingVerify, useExportContext } from '../features/exports/data'
 import { getApiErrorMessage } from '../utils/apiErrors'
 import { formatDate, formatDateTime } from '../utils/formatUtils'
 import './Exports.css'
@@ -78,6 +79,16 @@ const Exports = () => {
     localInvalidRange ? undefined : range?.from,
     localInvalidRange ? undefined : range?.to,
     { enabled: !localInvalidRange },
+  )
+  const localEschoolingDisabled = Boolean(range !== null && validateDateRange(range.from, range.to))
+  const {
+    data: eschooling,
+    isError: isEschoolingError,
+    error: eschoolingError,
+  } = useEschoolingVerify(
+    localEschoolingDisabled ? undefined : range?.from,
+    localEschoolingDisabled ? undefined : range?.to,
+    { enabled: !localEschoolingDisabled },
   )
   const download = useDownloadExportPdf()
 
@@ -217,6 +228,23 @@ const Exports = () => {
           </div>
         )}
       </section>
+
+      {isEschoolingError && (
+        <section className="exports-section" aria-label="eSchooling">
+          <FeedbackBanner tone="danger">
+            {getApiErrorMessage(eschoolingError, 'Não foi possível carregar os dados do eSchooling.')}
+          </FeedbackBanner>
+        </section>
+      )}
+
+      {eschooling?.enabled === true && (
+        <EschoolingPanel
+          data={eschooling}
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          validationError={validationError}
+        />
+      )}
 
       <section className="exports-section" aria-labelledby="exports-history-title">
         <h2 id="exports-history-title" className="h5 exports-section__title">Registo de exportações</h2>

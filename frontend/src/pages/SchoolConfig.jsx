@@ -12,6 +12,7 @@ import PageHeader from '../components/PageHeader'
 import ClassHoursSection from '../features/schoolConfig/ClassHoursSection'
 import LessonSwitchesSection from '../features/schoolConfig/LessonSwitchesSection'
 import PublicationSection from '../features/schoolConfig/PublicationSection'
+import EschoolingSection from '../features/schoolConfig/EschoolingSection'
 import FreeRoomsSection from '../features/schoolConfig/FreeRoomsSection'
 import PublicTimetableSection from '../features/schoolConfig/PublicTimetableSection'
 import SchedulePrioritiesSection from '../features/schoolConfig/SchedulePrioritiesSection'
@@ -33,6 +34,7 @@ const TAB_DEFINITIONS = [
   { key: 'priorities', label: 'Prioridades do horário', heading: 'Prioridades do horário', component: SchedulePrioritiesSection },
   { key: 'lesson-switches', label: 'Sumários e aprovação', heading: 'Sumários e aprovação de aulas', component: LessonSwitchesSection },
   { key: 'publication', label: 'Publicar por períodos', heading: 'Publicar por períodos', component: PublicationSection },
+  { key: 'eschooling', label: 'eSchooling', heading: 'Passar horários para o eSchooling', component: EschoolingSection },
   { key: 'public-timetable', label: 'Horário público', heading: 'Horário público', component: PublicTimetableSection },
   { key: 'free-rooms', label: 'Salas livres', heading: 'Salas livres', component: FreeRoomsSection },
 ]

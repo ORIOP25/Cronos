@@ -18,10 +18,32 @@
 .exports-table-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-inline: contain; scrollbar-width: thin; }
 .exports-table { min-width: 680px; margin-bottom: 0; }
 
+.exports-eschooling-actions { margin-top: 16px; }
+.exports-eschooling-group { margin-top: 24px; }
+.exports-eschooling-subtitle { margin: 0 0 8px; font-family: var(--cronos-font-body); }
+
+.eschooling-codes { margin: 0; padding: 0; list-style: none; }
+.eschooling-code { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 300px); gap: 8px 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--cronos-border); }
+.eschooling-code:first-child { padding-top: 0; }
+.eschooling-code:last-child { border-bottom: 0; padding-bottom: 0; }
+.eschooling-code__info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.eschooling-code__type, .eschooling-code__meta { color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
+.eschooling-code__name { overflow-wrap: anywhere; }
+.eschooling-code__action { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.eschooling-code__action .form-control { flex: 1 1 140px; min-width: 0; }
+.eschooling-code__help, .eschooling-code__error, .eschooling-code__missing { flex-basis: 100%; margin: 0; font-size: var(--cronos-text-small); }
+.eschooling-code__help, .eschooling-code__missing { color: var(--cronos-ink-muted); }
+.eschooling-code__error { color: var(--cronos-danger); }
+
+.eschooling-lesson { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.eschooling-table__main, .eschooling-table__code { display: block; }
+.eschooling-table__code { color: var(--cronos-ink-muted); font-size: var(--cronos-text-small); }
+
 @media (max-width: 575.98px) {
   .exports-dates { grid-template-columns: minmax(0, 1fr); }
   .exports-actions { align-items: stretch; }
   .exports-actions .btn { width: 100%; }
+  .eschooling-code { grid-template-columns: minmax(0, 1fr); align-items: start; }
   .exports-table-scroll { overflow-x: visible; }
   .exports-table { min-width: 0; display: block; }
   .exports-table thead { display: none; }

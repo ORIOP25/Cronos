@@ -58,6 +58,91 @@ export function useExportContext(dateFrom, dateTo, { enabled = true } = {}) {
   })
 }
 
+export function useEschoolingSettings() {
+  const apiClient = useApiClient()
+  const orgId = useOrganization().organization?.id
+  return useQuery({
+    queryKey: orgQueryKey('exports', orgId, 'eschooling-settings'),
+    queryFn: async () => apiClient.get('/exports/eschooling/settings'),
+    enabled: Boolean(orgId),
+    ...DYNAMIC_OPTS,
+  })
+}
+
+export function useSetEschoolingSettings() {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+  return useMutation({
+    mutationFn: async (payload) => apiClient.put('/exports/eschooling/settings', payload),
+    onSuccess: () => {
+      void invalidateOrgQueries(queryClient, orgId, ['exports'])
+    },
+  })
+}
+
+export function useEschoolingVerify(dateFrom, dateTo, { enabled = true } = {}) {
+  const apiClient = useApiClient()
+  const orgId = useOrganization().organization?.id
+  const params = {}
+  if (dateFrom) params.date_from = dateFrom
+  if (dateTo) params.date_to = dateTo
+  return useQuery({
+    queryKey: orgQueryKey('exports', orgId, 'eschooling-verify', dateFrom || null, dateTo || null),
+    queryFn: async () => apiClient.get('/exports/eschooling/verify', { params }),
+    enabled: Boolean(orgId) && enabled,
+    placeholderData: keepPreviousData,
+    ...DYNAMIC_OPTS,
+  })
+}
+
+export function useMarkEschoolingPassed() {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+  return useMutation({
+    mutationFn: async ({ dateFrom, dateTo }) => apiClient.post(
+      '/exports/eschooling/mark-passed',
+      { date_from: dateFrom, date_to: dateTo },
+    ),
+    onSuccess: () => {
+      void invalidateOrgQueries(queryClient, orgId, ['exports'])
+    },
+  })
+}
+
+export function eschoolingCodeTarget({ entity_type: entityType, entity_id: entityId, course_id: courseId, member_id: memberId }) {
+  if (entityType === 'room' && entityId != null) return `/rooms/${entityId}`
+  if (entityType === 'class' && courseId != null && entityId != null) {
+    return `/courses/${courseId}/classes/${entityId}`
+  }
+  if (entityType === 'subject' && entityId != null) return `/subjects/${entityId}`
+  if (entityType === 'teacher' && memberId != null) return `/members/${memberId}`
+  return null
+}
+
+export function useSaveEschoolingCode() {
+  const apiClient = useApiClient()
+  const queryClient = useQueryClient()
+  const orgId = useOrganization().organization?.id
+  return useMutation({
+    mutationFn: async ({ entity_type: entityType, entity_id: entityId, course_id: courseId, member_id: memberId, code }) => {
+      const path = eschoolingCodeTarget({
+        entity_type: entityType,
+        entity_id: entityId,
+        course_id: courseId,
+        member_id: memberId,
+      })
+      if (!path) throw new Error('Sem registo associado para guardar código aqui.')
+      if (entityType === 'teacher') return apiClient.patch(path, { process_number: code })
+      return apiClient.patch(path, { external_code: code })
+    },
+    onSuccess: () => {
+      void invalidateOrgQueries(queryClient, orgId, ['exports'])
+    },
+  })
+}
+
 export function useDownloadExportPdf() {
   const { getToken } = useAuth()
   const queryClient = useQueryClient()

@@ -22,7 +22,7 @@ const isolatedMatch = [
   /e2e[\\/](?:availability|progression|roles)[\\/].*\.spec\.js/,
   /e2e[\\/]operations[\\/]absence-period\.spec\.js/,
   /e2e[\\/]readiness[\\/](?:class-availability|opening-hours-import|school-plan-import)\.spec\.js/,
-  /e2e[\\/]scheduler[\\/](?:exports|manual-edit|partial-and-authorization|priorities|publication)\.spec\.js/,
+  /e2e[\\/]scheduler[\\/](?:eschooling|exports|manual-edit|partial-and-authorization|priorities|publication)\.spec\.js/,
 ]
 // Tutorial/localStorage-only journeys: no business writes; they assert only on
 // per-context storage, so they never race the shared-organization chain.
