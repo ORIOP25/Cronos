@@ -32,6 +32,7 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 | 29 dez 2026 | Fase 6 inteira: Func. 0 a 6 (PRs #414–#421) e fecho Func. 8 | 13 | Não medidos (DeepSeek em 3/4/5a/6a/6b/6c) | ~1 dia (em 2 filas paralelas) | 1–2 por parte | ~12–15 por PR | `school_acceptance_phase6.py` comparava `lesson_id` entre versões; `export_service` relia semanas e cargos (otimizado para 4,36 s) |
 | 30 dez 2026 | Fecho do programa: 6 ensaios HO-03, ano completo/PDFs locais, revisão de riscos e alinhamento global dos guias | 2 lotes DeepSeek + aceitação local | Não medidos (DeepSeek em 2 lotes de docs) | ~1 h 15 | 1 | Só job `frontend` (`agent-rules.test.mjs`) | Nenhum; 4 pequenos textos antigos da interface anotados para decisão do dono antes de mexer no ecrã |
 | 30 dez 2026 | Polimento e otimização guiados por medições | 4 (3 DeepSeek em paralelo) | Não medidos | ~1 h 30 até à entrega | 1 | Não medidos antes da entrega | Nenhum até à entrega |
+| 30 dez 2026 | Bibliotecas do site e do servidor atualizadas (25 do site, 14 do servidor), publicação do Railway só com mudanças em `backend/` | Nenhum: mudar versões e esperar por provas não se divide | Não medidos | ~2 h | 0 | 4 corridas de pull request e 1 completa no ramo | A verificação de produção falhou uma vez, na transição da Cloudflare |
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 
@@ -68,6 +69,8 @@ Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao 
 | 29 dez 2026 | Em `worktrees` no Windows, `npm ci` falha com `EUSAGE` por lockfile de `@mswjs/interceptors`; usar junction para a pasta de módulos do frontend (e remover com `rmdir` antes de `git worktree remove`) resolveu | Fases 5d e 6c | 2 | Registado; nunca apagar o junction com `rm -rf` |
 | 30 dez 2026 | Três rondas de melhorias por leitura do código deixaram passar os custos maiores: 12 MB por pedido repetido e a leitura da escola inteira para uma resposta vazia. Medir todos os pedidos numa cópia de um ano completo mostrou-os em minutos | Resposta e tempo dos 62 pedidos de leitura antes e depois, no pull request desta linha | 1 | Registado: numa ronda de desempenho, medir primeiro com um ano completo |
 | 30 dez 2026 | `delegate-opencode.mjs` dá o mesmo diretório de relatório a agentes lançados no mesmo segundo, e o último a acabar apaga o relatório dos outros | Três lançamentos com o diretório `2026-12-30T13-40-45` | 1 | Registado: lançar com um segundo de intervalo |
+| 30 dez 2026 | O SQLAlchemy 2.1 deixou de trazer o `greenlet`, e o `jsdom` 31 traz `matchMedia` próprio: comparar os ficheiros de versões fixas antes de correr testes mostra o que desaparece | Pull requests 425 e 427 | 1 | Corrigido |
+| 30 dez 2026 | A chave de testes do Clerk em `~/.cronos/e2e.env` deixou de ser aceite, e os percursos de browser só correm no CI | `clerk_key_invalid` na API do Clerk | 1 | Espera pelo responsável |
 
 ## Antes do processo novo
 

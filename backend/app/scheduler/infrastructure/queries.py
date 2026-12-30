@@ -10,8 +10,8 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import cast, func, select, type_coerce
-from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
+from sqlalchemy import Text, cast, func, select, type_coerce
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -701,7 +701,9 @@ def _limited_diff_query(limit: int):
         func.coalesce(SchedulerProposalV1.diff_json["groups"], cast([], JSONB))
     )
     return select(
-        (stored - "physical" - "groups" - "modular").label("rest"),
+        stored.op("-", return_type=JSONB)(
+            cast(["physical", "groups", "modular"], ARRAY(Text))
+        ).label("rest"),
         sliced("physical").label("physical"),
         sliced("groups").label("groups"),
         sliced("modular").label("modular"),

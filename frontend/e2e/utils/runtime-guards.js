@@ -159,9 +159,9 @@ function isBenignAbortedRequest({ method, url, cancelledByNavigation }, { baseUr
   return isClerkHostedUrl(parsedUrl) && (
     method.toUpperCase() === 'GET'
     || (method.toUpperCase() === 'POST' && /^\/v1\/client\/sessions\/[^/]+\/touch$/.test(parsedUrl.pathname))
-    // The next page asks for its own session token, so losing this one changes nothing.
+    // The next page asks for its own session token and environment, so losing these changes nothing.
     || (cancelledByNavigation === true && method.toUpperCase() === 'POST'
-      && /^\/v1\/client\/sessions\/[^/]+\/tokens$/.test(parsedUrl.pathname))
+      && /^\/v1\/(?:client\/sessions\/[^/]+\/tokens|environment)$/.test(parsedUrl.pathname))
   )
 }
 
