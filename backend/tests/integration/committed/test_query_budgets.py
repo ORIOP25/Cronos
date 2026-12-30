@@ -1891,6 +1891,47 @@ async def _seed_role_week_rows(
     await db_session.flush()
 
 
+async def test_role_week_reads_lessons_only_when_a_role_needs_a_free_block(db_session):
+    seed = await seed_v1_assignment(
+        db_session, clerk_user_id="roles_lazy_admin", clerk_org_id="roles_lazy_org"
+    )
+    organization_id = seed.organization.id
+    teacher_id = seed.assignment.teacher_id
+    await add_version(db_session, seed, status="ACTIVE")
+
+    async def reads_lessons() -> bool:
+        with _statement_counter(db_session) as statements:
+            await role_service.teachers_role_week(
+                db_session, organization_id, week_start=date(2026, 9, 21), teacher_ids=[teacher_id]
+            )
+        return any("FROM scheduler_lesson_v1" in statement for statement in statements)
+
+    assert not await reads_lessons()
+
+    role_type = models.SchoolRoleType(
+        organization_id=organization_id,
+        name="Coordenador",
+        code="COORD",
+        is_system=False,
+        sort_order=1,
+        is_archived=False,
+    )
+    db_session.add(role_type)
+    await db_session.flush()
+    db_session.add(
+        models.TeacherRole(
+            organization_id=organization_id,
+            teacher_id=teacher_id,
+            role_type_id=role_type.id,
+            annual_minutes=2400,
+            protected=False,
+            source="manual",
+        )
+    )
+    await db_session.flush()
+    assert await reads_lessons()
+
+
 async def test_teachers_role_week_statement_count_does_not_grow_with_teachers(db_session):
     """F6-R35/W12: os cargos de todos os professores gastam o mesmo com 2 e com 65."""
     seed = await seed_v1_assignment(
