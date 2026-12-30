@@ -1,11 +1,10 @@
 """Serviço de Dashboard V1 — agrega métricas chave para o painel do diretor."""
 
-from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import String, and_, case, cast, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
@@ -572,114 +571,221 @@ def _get_v1_schedule_health(
     if version is None:
         return None
     version_id, _ = version
-    rows = db.execute(
-        select(
-            SchedulerLessonV1.id.label("lesson_id"),
-            CurricularAssignment.class_id,
-            LESSON_TEACHER_ID.label("teacher_id"),
-            SchedulerLessonV1.school_date,
-            SchedulerLessonV1.starts_at,
-            SchedulerLessonV1.ends_at,
-            SchedulerLessonV1.teaching_unit_key,
-            models.Class.is_archived,
-            models.Class.name.label("class_name"),
-            models.Teacher.name.label("teacher_name"),
-            models.Subject.name.label("subject_name"),
+
+    def lessons(*columns):
+        return (
+            select(*columns)
+            .join(
+                CurricularAssignment,
+                and_(
+                    SchedulerLessonV1.organization_id == CurricularAssignment.organization_id,
+                    SchedulerLessonV1.school_year_id == CurricularAssignment.school_year_id,
+                    SchedulerLessonV1.assignment_id == CurricularAssignment.id,
+                ),
+            )
+            .where(
+                SchedulerLessonV1.organization_id == organization_id,
+                SchedulerLessonV1.version_id == version_id,
+            )
         )
-        .join(
-            SchedulerLessonV1,
-            and_(
-                SchedulerLessonV1.organization_id == CurricularAssignment.organization_id,
-                SchedulerLessonV1.school_year_id == CurricularAssignment.school_year_id,
-                SchedulerLessonV1.assignment_id == CurricularAssignment.id,
+
+    summary = db.execute(
+        lessons(
+            func.count(SchedulerLessonV1.id),
+            func.count(func.distinct(CurricularAssignment.class_id)),
+            func.count(func.distinct(LESSON_TEACHER_ID)),
+            func.min(SchedulerLessonV1.school_date),
+            func.max(SchedulerLessonV1.school_date),
+            func.count(
+                func.distinct(
+                    case((models.Class.is_archived.is_(True), CurricularAssignment.class_id))
+                )
             ),
-        )
-        .join(
+        ).join(
             models.Class,
             and_(
                 models.Class.organization_id == CurricularAssignment.organization_id,
                 models.Class.id == CurricularAssignment.class_id,
             ),
         )
-        .join(
-            models.Teacher,
-            and_(
-                models.Teacher.organization_id == CurricularAssignment.organization_id,
-                models.Teacher.id == LESSON_TEACHER_ID,
-            ),
-        )
-        .join(
-            models.Subject,
-            and_(
-                models.Subject.organization_id == CurricularAssignment.organization_id,
-                models.Subject.id == CurricularAssignment.subject_id,
-            ),
-        )
-        .where(
-            SchedulerLessonV1.organization_id == organization_id,
-            SchedulerLessonV1.version_id == version_id,
-        )
-        .order_by(SchedulerLessonV1.school_date, SchedulerLessonV1.starts_at, SchedulerLessonV1.id)
-    ).all()
-    if not rows:
+    ).one()
+    (
+        blocks_count,
+        classes_total,
+        teachers_total,
+        period_start,
+        period_end,
+        classes_archived,
+    ) = summary
+    if not blocks_count:
         return None
+
+    week_start_day = today - timedelta(days=today.weekday())
+    week_end_day = week_start_day + timedelta(days=6)
+    weekly_counts = dict(
+        db.execute(
+            lessons(CurricularAssignment.class_id, func.count(SchedulerLessonV1.id))
+            .where(
+                SchedulerLessonV1.school_date >= week_start_day,
+                SchedulerLessonV1.school_date <= week_end_day,
+            )
+            .group_by(CurricularAssignment.class_id)
+        ).all()
+    )
+
+    # Joint lessons of one group share a unit key: the teacher teaches them once.
+    occupancy = case(
+        (SchedulerLessonV1.teaching_unit_key.like("J:%"), SchedulerLessonV1.teaching_unit_key),
+        else_=func.concat(literal("#"), cast(SchedulerLessonV1.id, String)),
+    )
+    teacher_conflicts = (
+        lessons(
+            LESSON_TEACHER_ID.label("teacher_id"),
+            SchedulerLessonV1.school_date.label("school_date"),
+            SchedulerLessonV1.starts_at.label("starts_at"),
+            SchedulerLessonV1.ends_at.label("ends_at"),
+        )
+        .group_by(
+            LESSON_TEACHER_ID,
+            SchedulerLessonV1.school_date,
+            SchedulerLessonV1.starts_at,
+            SchedulerLessonV1.ends_at,
+        )
+        .having(func.min(occupancy) != func.max(occupancy))
+        .subquery()
+    )
+    class_conflicts = (
+        lessons(
+            CurricularAssignment.class_id.label("class_id"),
+            SchedulerLessonV1.school_date.label("school_date"),
+            SchedulerLessonV1.starts_at.label("starts_at"),
+            SchedulerLessonV1.ends_at.label("ends_at"),
+        )
+        .group_by(
+            CurricularAssignment.class_id,
+            SchedulerLessonV1.school_date,
+            SchedulerLessonV1.starts_at,
+            SchedulerLessonV1.ends_at,
+        )
+        .having(func.count(SchedulerLessonV1.id) > 1)
+        .subquery()
+    )
+    duplicate_teacher_slots = db.scalar(select(func.count()).select_from(teacher_conflicts))
+    duplicate_class_slots = db.scalar(select(func.count()).select_from(class_conflicts))
+
+    conflicting_lessons: list[schemas.ScheduleConflictLesson] = []
+    if duplicate_teacher_slots or duplicate_class_slots:
+        conflict_rows = db.execute(
+            select(
+                SchedulerLessonV1.id.label("lesson_id"),
+                LESSON_TEACHER_ID.label("teacher_id"),
+                SchedulerLessonV1.school_date,
+                SchedulerLessonV1.starts_at,
+                SchedulerLessonV1.ends_at,
+                models.Class.name.label("class_name"),
+                models.Teacher.name.label("teacher_name"),
+                models.Subject.name.label("subject_name"),
+            )
+            .join(
+                CurricularAssignment,
+                and_(
+                    SchedulerLessonV1.organization_id == CurricularAssignment.organization_id,
+                    SchedulerLessonV1.school_year_id == CurricularAssignment.school_year_id,
+                    SchedulerLessonV1.assignment_id == CurricularAssignment.id,
+                ),
+            )
+            .join(
+                models.Class,
+                and_(
+                    models.Class.organization_id == CurricularAssignment.organization_id,
+                    models.Class.id == CurricularAssignment.class_id,
+                ),
+            )
+            .join(
+                models.Teacher,
+                and_(
+                    models.Teacher.organization_id == CurricularAssignment.organization_id,
+                    models.Teacher.id == LESSON_TEACHER_ID,
+                ),
+            )
+            .join(
+                models.Subject,
+                and_(
+                    models.Subject.organization_id == CurricularAssignment.organization_id,
+                    models.Subject.id == CurricularAssignment.subject_id,
+                ),
+            )
+            .outerjoin(
+                teacher_conflicts,
+                and_(
+                    teacher_conflicts.c.teacher_id == LESSON_TEACHER_ID,
+                    teacher_conflicts.c.school_date == SchedulerLessonV1.school_date,
+                    teacher_conflicts.c.starts_at == SchedulerLessonV1.starts_at,
+                    teacher_conflicts.c.ends_at == SchedulerLessonV1.ends_at,
+                ),
+            )
+            .outerjoin(
+                class_conflicts,
+                and_(
+                    class_conflicts.c.class_id == CurricularAssignment.class_id,
+                    class_conflicts.c.school_date == SchedulerLessonV1.school_date,
+                    class_conflicts.c.starts_at == SchedulerLessonV1.starts_at,
+                    class_conflicts.c.ends_at == SchedulerLessonV1.ends_at,
+                ),
+            )
+            .where(
+                SchedulerLessonV1.organization_id == organization_id,
+                SchedulerLessonV1.version_id == version_id,
+                or_(
+                    teacher_conflicts.c.teacher_id.is_not(None),
+                    class_conflicts.c.class_id.is_not(None),
+                ),
+            )
+            .order_by(
+                SchedulerLessonV1.school_date,
+                SchedulerLessonV1.starts_at,
+                SchedulerLessonV1.id,
+            )
+        ).all()
+        conflicting_lessons = [
+            schemas.ScheduleConflictLesson(
+                lesson_id=row.lesson_id,
+                class_name=row.class_name,
+                teacher_id=row.teacher_id,
+                teacher_name=row.teacher_name,
+                subject_name=row.subject_name,
+                school_date=row.school_date,
+                starts_at=row.starts_at,
+                ends_at=row.ends_at,
+            )
+            for row in conflict_rows
+        ]
+
     # The annual denominator is the population present in the approved version,
     # not every assignment configured for the school year.
-    class_ids = {row.class_id for row in rows}
-    teacher_ids = {row.teacher_id for row in rows}
-    week_start = today - timedelta(days=today.weekday())
-    week_end = week_start + timedelta(days=6)
-    weekly_counts = defaultdict(int)
-    teacher_slots = defaultdict(set)
-    class_slots = defaultdict(int)
-    for row in rows:
-        if week_start <= row.school_date <= week_end:
-            weekly_counts[row.class_id] += 1
-        # Joint lessons of one group share a unit key: the teacher teaches them once.
-        occupancy = (
-            row.teaching_unit_key if row.teaching_unit_key.startswith("J:") else row.lesson_id
-        )
-        teacher_slots[(row.teacher_id, row.school_date, row.starts_at, row.ends_at)].add(occupancy)
-        class_slots[(row.class_id, row.school_date, row.starts_at, row.ends_at)] += 1
-    classes_total = len(class_ids)
     values = list(weekly_counts.values())
     week_total = sum(values)
     mean = week_total / classes_total if classes_total else 0.0
     variance = (
         sum((count - mean) ** 2 for count in values) / classes_total if classes_total > 1 else 0.0
     )
-    period_start = min(row.school_date for row in rows)
-    period_end = max(row.school_date for row in rows)
-    conflicting_lessons = [
-        schemas.ScheduleConflictLesson(
-            lesson_id=row.lesson_id,
-            class_name=row.class_name,
-            teacher_id=row.teacher_id,
-            teacher_name=row.teacher_name,
-            subject_name=row.subject_name,
-            school_date=row.school_date,
-            starts_at=row.starts_at,
-            ends_at=row.ends_at,
-        )
-        for row in rows
-        if len(teacher_slots[(row.teacher_id, row.school_date, row.starts_at, row.ends_at)]) > 1
-        or class_slots[(row.class_id, row.school_date, row.starts_at, row.ends_at)] > 1
-    ]
     return schemas.ScheduleHealthWidget(
         generation_id=f"v1-{version_id}",
         conflicting_lessons=conflicting_lessons,
-        blocks_count=len(rows),
+        blocks_count=blocks_count,
         classes_total=classes_total,
-        classes_archived=len({row.class_id for row in rows if row.is_archived}),
+        classes_archived=classes_archived,
         classes_empty_week=classes_total - len(weekly_counts),
         week_slots_avg=round(mean, 1),
-        duplicate_teacher_slots=sum(len(units) > 1 for units in teacher_slots.values()),
-        duplicate_class_slots=sum(count > 1 for count in class_slots.values()),
+        duplicate_teacher_slots=duplicate_teacher_slots,
+        duplicate_class_slots=duplicate_class_slots,
         weekly_fairness_spread=round(variance**0.5, 1),
-        teacher_week_slots_avg=(round(week_total / len(teacher_ids), 1) if teacher_ids else 0.0),
-        annual_class_average=round(len(rows) / classes_total, 1) if classes_total else 0.0,
-        annual_teacher_average=round(len(rows) / len(teacher_ids), 1) if teacher_ids else 0.0,
-        teachers_total=len(teacher_ids),
+        teacher_week_slots_avg=(round(week_total / teachers_total, 1) if teachers_total else 0.0),
+        annual_class_average=round(blocks_count / classes_total, 1) if classes_total else 0.0,
+        annual_teacher_average=(
+            round(blocks_count / teachers_total, 1) if teachers_total else 0.0
+        ),
+        teachers_total=teachers_total,
         period_start=period_start,
         period_end=period_end,
     )
