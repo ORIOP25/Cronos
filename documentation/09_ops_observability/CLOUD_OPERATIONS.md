@@ -73,7 +73,7 @@ The [Deployment Runbook](DEPLOYMENT_RUNBOOK.md#secrets-and-environment) lists th
 ## Data or Request Flow
 
 1. Merge to `main`.
-2. Railway rebuilds the backend services, even when `backend/` did not change, because they have no watch patterns. Cloudflare Pages rebuilds the frontend.
+2. Railway rebuilds the backend services only when `backend/` changed ([watch pattern](DEPLOYMENT_RUNBOOK.md#railway-service-settings)). Cloudflare Pages rebuilds the frontend.
 3. The `Deploy check` workflow waits up to 20 minutes for the expected revision.
 4. It checks readiness, revision, `/`, and `/login` in Chromium.
 

@@ -32,7 +32,7 @@ description: Cronos infrastructure skill. Use for Docker and Compose, the test r
 - `e2e-browser` uses the real Clerk development instance and shared test identities. If a provider test fails with a Clerk FAPI error (for example an HTML body instead of JSON) on a change that cannot affect it, rerun the failed job once with `gh run rerun <run-id> --failed`. Investigate if it fails again.
 - The Clerk MCP server in `.mcp.json` manages applications, configuration, and users after the owner signs in once. It cannot create, rotate, or delete a secret key of an existing instance: that needs the API keys page of the Clerk dashboard.
 - SonarCloud is not a required check. Its failure blocks a merge only for a bug, a vulnerability, or a security hotspot in the changed code. Otherwise deliver with `--accept-sonar` and note it in the pull request.
-- Every merge to `main` redeploys the API, worker, and supervisor, including frontend-only and documentation merges.
+- A merge redeploys the API, worker, and supervisor only when it changes `backend/`. After another merge, they keep the previous revision.
 - Railway does not read `backend/railway/*.json`; they are the reference for the service settings. See the [Deployment Runbook](../../../documentation/09_ops_observability/DEPLOYMENT_RUNBOOK.md#railway-service-settings).
 - On Windows, the runner runs Python inside `cronos-backend-test:local`. Rebuild it with `node scripts/test.mjs setup --scope backend` after dependency changes.
 - Changes to `scripts/test.mjs` need `npm run test:scripts` in `frontend/`.
