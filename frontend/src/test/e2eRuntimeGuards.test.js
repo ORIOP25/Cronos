@@ -65,6 +65,17 @@ describe('E2E runtime guard classifiers', () => {
     }, { baseUrl })).toContain('Network request failed')
   })
 
+  it('ignores a Clerk session token request only when a navigation cancelled it', () => {
+    const failure = {
+      method: 'POST',
+      url: 'https://welcomed-cat-83.clerk.accounts.dev/v1/client/sessions/sess_1/tokens?__clerk_api_version=2026-11-18',
+      errorText: 'net::ERR_ABORTED',
+    }
+    expect(getRequestFailureError({ ...failure, cancelledByNavigation: true }, { baseUrl })).toBeNull()
+    expect(getRequestFailureError(failure, { baseUrl })).toContain('Network request failed')
+    expect(getRequestFailureError({ ...failure, cancelledByNavigation: true, errorText: 'net::ERR_CONNECTION_REFUSED' }, { baseUrl })).toContain('Network request failed')
+  })
+
   it('fails an aborted Clerk organization write because its outcome is unknown', () => {
     expect(getRequestFailureError({
       method: 'POST',
