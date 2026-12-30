@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -12,7 +13,7 @@ from sqlalchemy.engine import make_url
 from app import models
 from app.api import deps
 from app.main import app
-from app.scheduler.infrastructure.models import SchedulerJobV1
+from app.scheduler.infrastructure.models import SchedulerJobV1, SchedulerProposalV1
 from tests._support.scheduler_v1 import add_version, seed_generatable_school
 
 pytestmark = pytest.mark.postgresql
@@ -312,8 +313,33 @@ async def test_pending_proposal_diff_and_approval_through_the_api(
     assert payload["is_first_generation"] is True
     assert payload["counts"]["added"] >= 1
     assert payload["physical"] and payload["modular"] == []
+    assert len(payload["physical"]) > 1
+    assert payload["total_changes"] == len(payload["physical"]) + len(payload["groups"])
 
-    from app.scheduler.infrastructure.models import SchedulerProposalV1
+    limited = await async_client.get(
+        f"/api/v1/scheduler/drafts/{proposal_id}/diff",
+        params={"limit": 1},
+        headers=HEADERS,
+    )
+    assert limited.status_code == 200
+    thin = limited.json()
+    assert thin["physical"] == payload["physical"][:1]
+    assert len(thin["physical"]) == 1
+    assert len(thin["groups"]) <= 1
+    assert len(thin["modular"]) <= 1
+    assert thin["counts"] == payload["counts"]
+    assert thin["total_changes"] == payload["total_changes"]
+    assert thin["published_changes"] == payload["published_changes"]
+    assert thin["deferred_published_debt"] == payload["deferred_published_debt"]
+    assert thin["is_first_generation"] == payload["is_first_generation"]
+
+    for invalid_limit in (0, 1001):
+        invalid = await async_client.get(
+            f"/api/v1/scheduler/drafts/{proposal_id}/diff",
+            params={"limit": invalid_limit},
+            headers=HEADERS,
+        )
+        assert invalid.status_code == 422
 
     proposal = await db_session.get(SchedulerProposalV1, proposal_id)
     assert proposal.status == "PENDING"
@@ -328,6 +354,13 @@ async def test_pending_proposal_diff_and_approval_through_the_api(
     assert foreign.organization.id != seed.organization.id
     assert denied_foreign.status_code == 404
     assert denied_foreign.json()["detail"]["code"] == "scheduler_draft_not_found"
+    denied_foreign_limited = await async_client.get(
+        f"/api/v1/scheduler/drafts/{proposal_id}/diff",
+        params={"limit": 1},
+        headers={"Authorization": "Bearer foreign_proposal_admin"},
+    )
+    assert denied_foreign_limited.status_code == 404
+    assert denied_foreign_limited.json()["detail"]["code"] == "scheduler_draft_not_found"
 
     stale_client = await async_client.post(
         f"/api/v1/scheduler/drafts/{proposal_id}/approve",
@@ -353,6 +386,91 @@ async def test_pending_proposal_diff_and_approval_through_the_api(
     assert status.json()["publication_state"] == "PUBLISHED"
     assert status.json()["active_proposal_id"] == proposal_id
     assert status.json()["default_strategy"] == "ADAPTIVE_RECOVERY"
+
+
+async def test_scheduler_reads_do_not_select_the_complete_diff_json(db_session):
+    from app.scheduler.infrastructure.jobs import enqueue_generation
+    from app.scheduler.infrastructure.queries import (
+        current_proposal,
+        get_job,
+        proposal_diff,
+        scheduler_status,
+    )
+    from tests.integration.committed.test_query_budgets import _statement_counter
+
+    seed = await _configured_school(db_session)
+    moment = datetime(2026, 9, 1, 8, 0, tzinfo=UTC)
+    queued = await enqueue_generation(
+        db_session,
+        seed.organization.id,
+        idempotency_key="read-columns",
+        requested_by_membership_id=seed.membership.id,
+        now_utc=moment,
+    )
+    job = queued.job
+    proposal = SchedulerProposalV1(
+        organization_id=seed.organization.id,
+        school_year_id=seed.year.id,
+        job_id=job.id,
+        status="PENDING",
+        snapshot_digest=job.snapshot_digest,
+        policy_version="baseline-v1",
+        input_revision_used=job.input_revision_used or 0,
+        planning_revision_used=job.planning_revision_used or 0,
+        metrics_json={"result_code": "COMPLETE"},
+        diff_json={
+            "is_first_generation": True,
+            "counts": {"added": 0},
+            "published_changes": [
+                {
+                    "lesson_id": 1,
+                    "class_id": seed.class_.id,
+                    "subject_id": seed.subject.id,
+                    "change_type": "MOVED",
+                    "reason_code": "DAY_SWAP",
+                    "reason_label": "Troca de dia",
+                }
+            ],
+            "deferred_published_debt": [
+                {
+                    "class_id": seed.class_.id,
+                    "subject_id": seed.subject.id,
+                    "minutes": 30,
+                    "message": "Adiada.",
+                }
+            ],
+        },
+        created_at=moment,
+    )
+    db_session.add(proposal)
+    await db_session.commit()
+
+    with _statement_counter(db_session) as statements:
+        job_read = await get_job(db_session, seed.organization.id, job.id)
+        status = await scheduler_status(db_session, seed.organization.id, now_utc=moment)
+        current = await current_proposal(db_session, seed.organization.id)
+
+    assert job_read["proposal_id"] == proposal.id
+    assert job_read["summary"] == {"result_code": "COMPLETE"}
+    assert status["pending_proposal"]["proposal_id"] == proposal.id
+    assert current["proposal_id"] == proposal.id
+    assert len(current["published_changes"]) == 1
+    assert current["deferred_published_debt"][0]["message"] == "Adiada."
+    assert statements
+    complete_column = [
+        statement
+        for statement in statements
+        if re.search(r"diff_json(?!\s*(?:\[|->))", statement)
+    ]
+    assert complete_column == []
+
+    thin = await proposal_diff(db_session, seed.organization.id, proposal.id, limit=1)
+    assert thin["physical"] == []
+    assert thin["groups"] == []
+    assert thin["modular"] == []
+    assert thin["total_changes"] == 0
+    assert len(thin["published_changes"]) == 1
+    assert thin["deferred_published_debt"][0]["message"] == "Adiada."
 
 
 async def test_job_and_proposal_reads_return_not_found_for_the_wrong_id(async_client, db_session):

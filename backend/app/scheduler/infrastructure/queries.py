@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app import models
 from app.scheduler.domain.diagnostics import DiagnosisCode
@@ -413,6 +414,7 @@ async def scheduler_status(db: AsyncSession, organization_id: int, *, now_utc: d
     active_job = eligibility.pop("active_job")
     proposal = await db.scalar(
         select(SchedulerProposalV1)
+        .options(defer(SchedulerProposalV1.diff_json, raiseload=True))
         .where(
             SchedulerProposalV1.organization_id == organization_id,
             SchedulerProposalV1.school_year_id == year.id,
@@ -468,9 +470,14 @@ async def get_job(db: AsyncSession, organization_id: int, job_id: int) -> dict |
     if job is None:
         return None
     summary = await _job_summary(db, job)
-    proposal = await db.scalar(
-        select(SchedulerProposalV1).where(SchedulerProposalV1.job_id == job.id)
-    )
+    proposal = (
+        await db.execute(
+            select(SchedulerProposalV1.id, SchedulerProposalV1.metrics_json).where(
+                SchedulerProposalV1.job_id == job.id,
+                SchedulerProposalV1.organization_id == organization_id,
+            )
+        )
+    ).first()
     summary["proposal_id"] = proposal.id if proposal is not None else None
     summary["summary"] = dict(proposal.metrics_json) if proposal is not None else None
     summary["diagnostics"] = await _job_diagnostics(db, organization_id, job.diagnostics_json)
@@ -626,6 +633,7 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
         return None
     proposal = await db.scalar(
         select(SchedulerProposalV1)
+        .options(defer(SchedulerProposalV1.diff_json, raiseload=True))
         .where(
             SchedulerProposalV1.organization_id == organization_id,
             SchedulerProposalV1.school_year_id == year.id,
@@ -645,8 +653,18 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
     )
     job = await db.scalar(select(SchedulerJobV1).where(SchedulerJobV1.id == proposal.job_id))
     summary["strategy"] = job.strategy if job is not None else None
-    diff_json = proposal.diff_json or {}
-    published_changes = diff_json.get("published_changes") or []
+    published_changes, deferred_published_debt = (
+        await db.execute(
+            select(
+                SchedulerProposalV1.diff_json["published_changes"],
+                SchedulerProposalV1.diff_json["deferred_published_debt"],
+            ).where(
+                SchedulerProposalV1.id == proposal.id,
+                SchedulerProposalV1.organization_id == organization_id,
+            )
+        )
+    ).one()
+    published_changes = published_changes or []
     if published_changes:
         group_ids = {
             row["group_id"] for row in published_changes if row.get("group_id") is not None
@@ -669,7 +687,7 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
         )
     else:
         summary["published_changes"] = []
-    summary["deferred_published_debt"] = list(diff_json.get("deferred_published_debt") or [])
+    summary["deferred_published_debt"] = list(deferred_published_debt or [])
     return summary
 
 
