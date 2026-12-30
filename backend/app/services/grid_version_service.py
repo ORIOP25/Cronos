@@ -16,6 +16,7 @@ from app.scheduler.domain.grid_versions import (
     build_grid_configuration,
     select_effective_grid_version,
 )
+from app.scheduler.infrastructure.steady_reads import steady
 from app.services import building_service
 
 
@@ -44,6 +45,7 @@ async def school_today(db: AsyncSession, organization_id: int) -> date:
     return datetime.now(zone).date()
 
 
+@steady
 async def _first_building(db: AsyncSession, organization_id: int) -> models.SchoolBuilding | None:
     return await db.scalar(
         select(models.SchoolBuilding)
@@ -53,6 +55,7 @@ async def _first_building(db: AsyncSession, organization_id: int) -> models.Scho
     )
 
 
+@steady
 async def read_building(
     db: AsyncSession, organization_id: int, building_id: int | None
 ) -> models.SchoolBuilding | None:
@@ -87,6 +90,7 @@ async def is_first_building(
     return first is None or first.id == building.id
 
 
+@steady
 async def _versions_for_building(
     db: AsyncSession,
     organization_id: int,
@@ -157,6 +161,7 @@ async def resolve_grid_version(
     return _select_version(versions, on_date, pending_version_id)
 
 
+@steady
 async def _blocks_of_version(
     db: AsyncSession, organization_id: int, version_id: int
 ) -> list[models.Timeslot]:
@@ -178,6 +183,7 @@ async def get_version_blocks(
     return tuple(await _blocks_of_version(db, organization_id, version_id))
 
 
+@steady
 async def unversioned_blocks(db: AsyncSession, organization_id: int) -> list[models.Timeslot]:
     """Legacy blocks without a grid version (they belong to the first building)."""
     result = await db.execute(

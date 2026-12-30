@@ -9,6 +9,7 @@ from app import schemas
 from app.api import deps
 from app.core.exceptions import AppError
 from app.scheduler.infrastructure import publication
+from app.scheduler.infrastructure.steady_reads import steady_reads
 from app.services import role_service, settings_service
 
 router = APIRouter()
@@ -166,18 +167,19 @@ async def read_teacher_role_week(
     current_user: deps.ActiveActor,
 ):
     _authorize_teacher_roles_reader(current_user, teacher_id)
-    is_admin = deps.user_has_admin_capability(current_user)
-    visible = (
-        None if is_admin else await publication.visible_until(db, current_user.organization_id)
-    )
-    max_date = visible.published_until if visible is not None and visible.enabled else None
-    result = await role_service.teacher_role_week(
-        db,
-        organization_id=current_user.organization_id,
-        teacher_id=teacher_id,
-        week_start=week_start,
-        max_date=max_date,
-    )
+    async with steady_reads(db):
+        is_admin = deps.user_has_admin_capability(current_user)
+        visible = (
+            None if is_admin else await publication.visible_until(db, current_user.organization_id)
+        )
+        max_date = visible.published_until if visible is not None and visible.enabled else None
+        result = await role_service.teacher_role_week(
+            db,
+            organization_id=current_user.organization_id,
+            teacher_id=teacher_id,
+            week_start=week_start,
+            max_date=max_date,
+        )
     if visible is None or not visible.enabled:
         return result
     entries = [

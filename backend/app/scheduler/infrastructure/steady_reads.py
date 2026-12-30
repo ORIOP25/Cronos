@@ -17,7 +17,13 @@ _KEY = "steady_reads"
 
 @asynccontextmanager
 async def steady_reads(db: AsyncSession) -> AsyncIterator[None]:
-    """Inside the block, a ``steady`` function runs once for each set of arguments."""
+    """Inside the block, a ``steady`` function runs once for each set of arguments.
+
+    A nested block keeps the answers already read by the outer block.
+    """
+    if db.info.get(_KEY) is not None:
+        yield
+        return
     db.info[_KEY] = {}
     try:
         yield
