@@ -46,7 +46,7 @@ Sempre que o horário muda, um professor tem de o partilhar à mão com cada tur
 | D03 | O link está desligado por defeito. Em /config, um separador "Horário público" tem um interruptor para ligar e desligar. Desligar e voltar a ligar mantém o mesmo link. |
 | D04 | O administrador pode gerar um novo link, depois de confirmar. O link antigo deixa de funcionar logo. |
 | D05 | Cada aula mostra só a disciplina e a sala. Não mostra nada sobre professores: nem nome, nem abreviatura, nem identificador. |
-| D06 | O aluno navega por qualquer semana do ano letivo ativo. A página abre na semana atual. |
+| D06 | O aluno navega pelo intervalo de semanas do ano letivo ativo (`minWeek` a `maxWeek`). A página abre na semana atual (limitada a esse intervalo). Com **Publicar por períodos** ligado, não são devolvidas aulas depois do último dia publicado (`published_until`) e o ecrã mostra *"Publicado até \<data\>"*. |
 | D07 | As faltas mostram o estado real da aula. Uma aula com substituto mostra a disciplina dada pelo substituto. Uma aula com decisão "Falta" mostra "Sem aula". O motivo nunca aparece. |
 | D08 | Uma falta registada que ainda não foi decidida aparece como aula normal. Só a decisão da direção muda o que o aluno vê. |
 | D09 | O link mostra só o horário aprovado. Uma proposta pendente nunca aparece. |

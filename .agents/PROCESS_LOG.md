@@ -29,6 +29,7 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 | 28 dez 2026 | Ganhos rápidos de memória no servidor e no navegador | 4 | Não medidos | Não medidos | 2 | Não medidos antes da entrega | Nenhum até à entrega |
 | 28 dez 2026 | Melhorias de baixo custo em backend, frontend e higiene | 2 | Não medidos | Não medidos | 1 | Não medidos antes da entrega | Nenhum até à entrega |
 | 29 dez 2026 | Limpeza de avisos Sonar e leitura única do estado do scheduler | 2 | Não medidos | Não medidos | 1 | Não medidos antes da entrega | Nenhum até à entrega |
+| 29 dez 2026 | Fase 6 inteira: Func. 0 a 6 (PRs #414–#421) e fecho Func. 8 | 13 | Não medidos (DeepSeek em 3/4/5a/6a/6b/6c) | ~1 dia (em 2 filas paralelas) | 1–2 por parte | ~12–15 por PR | `school_acceptance_phase6.py` comparava `lesson_id` entre versões; `export_service` relia semanas e cargos (otimizado para 4,36 s) |
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 
@@ -60,6 +61,9 @@ Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao 
 | 28 dez 2026 | A aceitação da fase 5 usou um ano sem aulas passadas e por isso não viu uma hora a mais. O ensaio no browser, com o ano a meio e sumários em falta, viu-a logo | Testes `test_a_planned_substitution_never_stands_for_a_past_lesson_nobody_logged` e `test_a_lesson_without_a_log_before_logged_ones_still_counts`: falharam antes e passaram depois | 1 | Corrigido com teste. A próxima aceitação deve incluir um ano a meio |
 | 28 dez 2026 | Duas regras de horas aprovadas pelo dono passaram em todos os testes novos, e a revisão ainda achou dez casos por cobrir: aulas conjuntas, módulos que mudaram de professor, dívida e mudança de grelha | Ramo `fix/hand-totals-and-last-hours`, segundo commit | 1 | Registado: numa regra de horas, escrever primeiro os casos de aula conjunta, módulo mudado e hora devolvida |
 | 28 dez 2026 | A revisão encontrou dois `<details>` fechados no painel de propostas que ainda montavam o corpo: a primeira lista de ecrãs só incluiu os quatro locais já conhecidos | Revisão do ramo `perf/memory-quick-wins`, corrigido no commit `8b181473` com testes fechados mais fortes | 1 | Corrigido com teste; a regra de `ProgressiveDetails` já estava no guia |
+| 29 dez 2026 | O script de aceitação da fase 6 comparava aulas entre versões pelo `lesson_id` (que muda em cada versão), acusando todas as aulas publicadas como removidas | Ensaio local `--phase 6` (`p6acc`), corrigido para `(stable_key, assignment_id)` com 6/6 testes unitários | 1 | Corrigido com teste |
+| 29 dez 2026 | `export_service.py` chamava `week_schedule` por semana (e para cargos também no PDF de turmas), e `role_service.teachers_role_week` voltava a chamar `week_schedule` para a mesma semana | Medição real 10,75 s → benchmark sintético 3 960 aulas 4,36 s (2,5× mais rápido) depois de leitura única + reutilização de `week_slots` | 1 | Corrigido em `operations.py`, `export_service.py`, `eschooling_service.py` e `role_service.py` |
+| 29 dez 2026 | Em `worktrees` no Windows, `npm ci` falha com `EUSAGE` por lockfile de `@mswjs/interceptors`; usar junction para a pasta de módulos do frontend (e remover com `rmdir` antes de `git worktree remove`) resolveu | Fases 5d e 6c | 2 | Registado; nunca apagar o junction com `rm -rf` |
 
 ## Antes do processo novo
 

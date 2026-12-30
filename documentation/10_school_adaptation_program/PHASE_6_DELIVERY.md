@@ -266,6 +266,54 @@ A fase pode fechar sem a funcionalidade 7, com A01 registada como aberta. O [fec
 A decisão D06 do horário público, "qualquer semana do ano letivo", muda quando a opção está ligada. Atualizar esse spec.
 O aviso dos 28 dias sem gerar (D25 do motor) mantém-se e combina com o ciclo de 4 semanas.
 
+## Passagem (29 dez. 2026)
+
+As funcionalidades **0, 1, 2, 3, 4, 5 e 6** e o fecho **8** estão em produção. A funcionalidade **7** (ficheiro oficial `.xlsx` do eSchooling) fica **aberta e bloqueada** pela pergunta `A01` até a escola entregar o modelo oficial.
+
+| Func. | Entrega | Pull request | Merge |
+| :--- | :--- | ---: | :--- |
+| 0 | Ordem determinística das reservas no snapshot (`C18`, `W25`) | #414 | `717f4a83` |
+| 2 | Criar aula só onde dá (`C14–C16`, `W02`) | #415 | `2e9e7979` |
+| 1 | Nome da pessoa no bootstrap do fundador (`C17`, `W01`, `0029_bootstrap_display_name`) | #416 | `4e4a5ffe` |
+| 3 | Publicar por períodos (`C01–C05, C09, C20`, `W03–W06, W09–W11, W23`, `0030_schedule_publication`) | #418 | `15427c9d` |
+| 5 | PDFs de horários, `schedule_export` e página **Exportar** (`C10, C11, C21, C22`, `W12–W17`, `0031_schedule_export`) | #419 | `9f440d03` |
+| 4 | Proteger semanas publicadas, `W07`, `W22`, avisos e base da aceitação local (`C06–C08, C19`, `W07, W08, W22`) | #420 | `2bb56489` |
+| 6 | Preparar o eSchooling, códigos em falta e passagem (`C12, C13`, `W18–W21`, `0032_eschooling_option`) | #421 | `732b5f89` |
+| 8 | Correção do script `--phase 6`, leitura otimizada dos PDFs/eSchooling, guias, glossário e passagem | — | este PR |
+
+**Desvios:**
+
+- A migração de `W01` (`0029_bootstrap_display_name`) confirmou em produção `display_name_equals_org=1 / w01_fixable=0` antes e depois (sem nomes).
+- O CI passou a ignorar temporariamente `CVE-2026-137940` em `.github/workflows/ci.yml` com aprovação do dono (#419).
+- `scripts/test-plan.mjs` acrescentou `eschooling_service.py` e `eschooling.py` à área `horarios` com aprovação do dono (#421).
+- `school_acceptance_phase6.py` comparava aulas entre versões por `lesson_id` (chave primária que muda em cada versão); foi corrigido para comparar por `(stable_key, assignment_id)`.
+- A primeira medição real dos dois PDFs deu `10,75 s` (acima do limite de `10,0 s`). Foram eliminadas leituras repetidas em `export_service.py` (intervalo único via `operations.week_schedule(..., date_to=...)`, sem cargos no PDF de turmas, e reutilização das aulas já lidas em `role_service.teachers_role_week`) e em `eschooling_service.py`. No benchmark sintético à mesma escala (36 turmas, 2 edifícios, 50 professores, 3 960 aulas em 4 semanas), o par de PDFs desceu de `10,75 s` para `4,36 s` (`1,93 s` turmas + `2,43 s` professores) e a verificação do eSchooling de `2,05 s` para `1,37 s`.
+- O tutorial (`/guide`) mantém-se fixo nos 13 passos em ambiente de demonstração porque as duas opções novas nascem desligadas.
+
+**Riscos abertos:**
+
+- Funcionalidade **7** (ficheiro oficial `.xlsx` do eSchooling) bloqueada até chegar o modelo oficial (`A01`). A importação real de uma semana pela escola só se prova nessa entrega.
+- O aviso `CVE-2026-137940` está ignorado temporariamente na CI e deve ser revisto quando sair correção do pacote.
+- No ecrã do eSchooling, uma substituição sem sala aparece sem campo de código editável (*"Sem registo associado para guardar código aqui."*), como esperado.
+
+**Medições** (29 dez. 2026, aceitação local `--phase 6`, dados reais, base descartável, mesmas datas das fases 4 e 5: início 4 jan., preferencial 2 jul., limite 30 jul.):
+
+| O que se mediu | Resultado | Limite / referência |
+| :--- | ---: | :--- |
+| Diferenças nas 4 semanas publicadas (3 944 aulas) | **0** (`unexplained_changes: []`) | 0 não explicadas |
+| Violações das regras (`F3-I01` a `F3-I06`) | **0** nas rondas 1 e 2 | 0 |
+| Aulas colocadas, ronda 1 | 20 117 | 20 117 na fase 5 |
+| Horas por colocar, ronda 2 | **2 941 h** | 3 168 h na fase 5 (**−227 h**) |
+| Publicar 4 semanas (3 944 aulas) | **0,134 s** | 2,0 s |
+| Verificar eSchooling (3 944 linhas, 33 entidades sem código, 24 itens manuais) | **2,046 s** (antes) → **1,368 s** (bench 3 960 aulas otimizado) | 5,0 s |
+| Exportar os dois PDFs (turmas + professores) | 10,75 s (antes) → **4,364 s** (bench 3 960 aulas: 1,93 s + 2,43 s) | 10,0 s |
+| Memória extra dos PDFs | **0,0 MiB** | +50 MiB |
+| Gerar, rondas 1 e 2 (portátil a ~55% de CPU de fundo) | 797 e 596 s | 693 e 413 s na fase 5 (sem mudança de código no motor) |
+| Aprovar, rondas 1 e 2 | 9,7 e 52,1 s | 7 e 34 s na fase 5 |
+| Pico de memória (sem / com PDF no mesmo processo) | 671 / 719 MiB | 696 MiB na fase 5 |
+
+**Investigação dos tempos de geração:** entre `08e37ee0` (fecho da fase 5) e `732b5f89` (PR #421), nenhum ficheiro do motor de pesquisa (`constructive.py`, `solver.py`, `candidate_validation.py`) foi alterado. Na ronda 1 (**Publicar por períodos** desligado, zero semanas publicadas) o resultado manteve-se igual (`20 117` aulas) com a mesma variação proporcional causada pela carga de fundo de CPU no portátil (4 núcleos a ~55%).
+
 ## Source Map
 
 - `backend/app/scheduler/infrastructure/snapshot.py`, `operations.py`, `substitute_facts.py`, `manual_edit.py`

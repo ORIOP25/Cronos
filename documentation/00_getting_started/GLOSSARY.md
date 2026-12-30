@@ -82,6 +82,10 @@ In accordance with ASD-STE100, technical concepts have single approved terms. Po
 | **Mudança à mão** | Edit by hand | A move, creation or removal of one published lesson by the direction, or the undo of one, without a new generation. The list **Mudanças feitas à mão** shows the last ones of the published timetable. |
 | **Horas por colocar** | Hours to place | Hours of the plan that no published lesson holds. Removing a lesson adds to them, and creating one uses them. |
 | **Salas livres** | Free rooms | Public page behind its own secret link, off by default. It shows the free hours of each room on a day, and never who uses it. |
+| **Publicar por períodos** | Publish by periods | School switch in `/config?tab=publication`, off by default. When on, teachers, students, and public links see only up to the last published day, and regeneration protects those weeks. |
+| **Último dia publicado** | Last published day | Inclusive cutoff date (`published_until`) up to which published schedules are visible and protected when **Publicar por períodos** is enabled. |
+| **Exportar** | Export page | Admin page (`/exports`) to download class/teacher timetable PDFs or ZIP bundles, view export history, and (when enabled) prepare eSchooling passes. |
+| **Passagem para o eSchooling** | eSchooling pass | Recorded snapshot (`schedule_export`, kind `ESCHOOLING`) saved when the administrator clicks **Marcar como passado**, used to show what changed since the previous pass. |
 
 ## Technical Terms and Abbreviations
 

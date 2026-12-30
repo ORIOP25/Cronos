@@ -167,22 +167,22 @@ async def _resolve_dates(
 async def _load_slots(
     db: AsyncSession, organization_id: int, date_from: date, date_to: date
 ) -> list[dict]:
+    week_slots = await operations.week_schedule(
+        db,
+        organization_id,
+        week_start=date_from,
+        date_to=date_to,
+        class_id=None,
+        teacher_id=None,
+    )
     slots: list[dict] = []
-    for monday in export_service._mondays(date_from, date_to):
-        week_slots = await operations.week_schedule(
-            db,
-            organization_id,
-            week_start=monday,
-            class_id=None,
-            teacher_id=None,
-        )
-        for slot in week_slots or []:
-            raw_date = slot.get("date")
-            if raw_date is None:
-                continue
-            day = raw_date if isinstance(raw_date, date) else date.fromisoformat(str(raw_date))
-            if date_from <= day <= date_to:
-                slots.append(slot)
+    for slot in week_slots or []:
+        raw_date = slot.get("date")
+        if raw_date is None:
+            continue
+        day = raw_date if isinstance(raw_date, date) else date.fromisoformat(str(raw_date))
+        if date_from <= day <= date_to:
+            slots.append(slot)
     return slots
 
 

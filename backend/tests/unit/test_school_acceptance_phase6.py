@@ -15,6 +15,7 @@ def _lesson(
     lesson_id: int,
     day: date = DAY,
     *,
+    stable_key: str | None = None,
     start: time = time(9, 0),
     end: time = time(10, 0),
     room_id: int | None = 1,
@@ -23,6 +24,7 @@ def _lesson(
 ) -> dict:
     return {
         "lesson_id": lesson_id,
+        "stable_key": stable_key if stable_key is not None else str(lesson_id),
         "school_date": day,
         "start_time": start,
         "end_time": end,
@@ -33,8 +35,9 @@ def _lesson(
 
 
 def test_published_period_diff_ignores_after_cutoff_and_identical_rows():
-    before = [_lesson(1, DAY), _lesson(2, date(2027, 2, 10))]
-    after = [_lesson(1, DAY), _lesson(2, date(2027, 2, 11))]
+    before = [_lesson(1, DAY, stable_key="101"), _lesson(2, date(2027, 2, 10), stable_key="102")]
+    # New version assigns brand-new DB lesson_id values while keeping stable_key.
+    after = [_lesson(501, DAY, stable_key="101"), _lesson(502, date(2027, 2, 11), stable_key="102")]
 
     assert p6.published_period_diff(before, after, published_until=CUTOFF) == []
 
@@ -64,20 +67,23 @@ def test_published_period_diff_detects_removed_moved_room_and_teacher_changes():
 
 def test_unexplained_published_changes_reports_missing_proposal_entries():
     diffs = [
-        {"lesson_id": 1, "kind": "REMOVED"},
-        {"lesson_id": 2, "kind": "ROOM_CHANGED"},
+        {"lesson_id": 501, "stable_key": "101", "kind": "REMOVED"},
+        {"lesson_id": 502, "stable_key": "102", "kind": "ROOM_CHANGED"},
     ]
-    explained = [{"lesson_id": 1, "reason_code": "TEACHER_UNAVAILABLE"}]
+    explained = [{"lesson_id": 101, "reason_code": "TEACHER_UNAVAILABLE"}]
 
     assert p6.unexplained_published_changes(diffs, explained) == [
-        {"lesson_id": 2, "kind": "ROOM_CHANGED"}
+        {"lesson_id": 502, "stable_key": "102", "kind": "ROOM_CHANGED"}
     ]
     assert (
         p6.unexplained_published_changes(
-            diffs, [*explained, {"lesson_id": 2, "reason_code": "ROOM_UNAVAILABLE"}]
+            diffs, [*explained, {"lesson_id": 102, "reason_code": "ROOM_UNAVAILABLE"}]
         )
         == []
     )
+    # DB primary key colliding with another lesson's stable_key must NOT hide an unexplained diff.
+    collision = [{"lesson_id": 101, "stable_key": "999", "kind": "REMOVED"}]
+    assert p6.unexplained_published_changes(collision, explained) == collision
 
 
 def test_check_phase6_limits_flags_slow_operations():

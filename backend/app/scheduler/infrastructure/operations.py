@@ -325,6 +325,7 @@ async def week_schedule(
     organization_id: int,
     *,
     week_start: date,
+    date_to: date | None = None,
     class_id: int | None,
     teacher_id: int | None,
     room_id: int | None = None,
@@ -332,7 +333,7 @@ async def week_schedule(
     now_utc: datetime | None = None,
     proposal_id: int | None = None,
 ) -> list[dict] | None:
-    """Published v1 lessons of one week with their modular slices.
+    """Published v1 lessons of one week (or range up to ``date_to``) with their modular slices.
 
     With ``proposal_id`` the lessons come from that pending proposal's candidate
     version, read-only, and operational substitution blocks are left out.
@@ -351,7 +352,7 @@ async def week_schedule(
     zone = ZoneInfo(year.timezone)
     reference_today = today if today is not None else date.today()
     moment = now_utc or datetime.now(UTC)
-    week_end = week_start + timedelta(days=6)
+    week_end = date_to if date_to is not None else week_start + timedelta(days=6)
     lessons_query = (
         select(
             SchedulerLessonV1,
