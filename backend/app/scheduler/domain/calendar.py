@@ -70,8 +70,7 @@ class Period:
 
 def _unambiguous_utc(day: date, local_time: time, zone: ZoneInfo) -> datetime:
     local = datetime.combine(day, local_time)
-    aware = local.replace(tzinfo=zone, fold=0)
-    offset = aware.utcoffset()
+    offset = local.replace(tzinfo=zone, fold=0).utcoffset()
     if offset != local.replace(tzinfo=zone, fold=1).utcoffset():
         raise ValueError("Local time is ambiguous or does not exist in the school timezone.")
     return (local - offset).replace(tzinfo=UTC)
