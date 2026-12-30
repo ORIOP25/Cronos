@@ -150,6 +150,13 @@ function isBenignAbortedRequest({ method, url, cancelledByNavigation }, { baseUr
   ) {
     return true
   }
+  // A preview writes nothing, so a page that closes before the answer loses nothing.
+  if (
+    cancelledByNavigation === true && method.toUpperCase() === 'POST'
+    && isSameOrigin(url, baseUrl) && /^\/api\/v1\/.+\/preview$/.test(parsedUrl.pathname)
+  ) {
+    return true
+  }
   if (method.toUpperCase() === 'GET' && isClerkImageUrl(parsedUrl)) {
     return true
   }
