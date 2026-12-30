@@ -42,7 +42,12 @@ export async function observeDeployment(expected, { fetchImpl = fetch, backendCh
       const response = await fetchImpl(`${SITE}${path}`)
       if (!response.ok) return `${path} answered ${response.status}`
       const page = await response.text()
-      return page.includes('<div id="root"') && page.includes('<title>Cronos') ? null : `${path} does not render the application shell`
+      if (!page.includes('<div id="root"') || !page.includes('<title>Cronos')) return `${path} does not render the application shell`
+      for (const [asset] of page.matchAll(/\/assets\/[^"]+\.js/g)) {
+        const { ok, status } = await fetchImpl(`${SITE}${asset}`)
+        if (!ok) return `${path} uses ${asset}, which answered ${status}`
+      }
+      return null
     })
   }
   return { ready: failures.length === 0, failures }
@@ -54,9 +59,12 @@ async function main() {
   if (!FULL_SHA.test(expected || '')) throw new Error('EXPECTED_REVISION must be a full commit SHA')
   const backendChanged = process.env.BACKEND_CHANGED !== 'false'
   const deadline = Date.now() + Number(process.env.DEPLOY_TIMEOUT_SECONDS || 1200) * 1000
+  // Cloudflare can answer with the previous build for some seconds after the first
+  // new answer, so production must look ready twice in a row.
+  let readyBefore = false
   for (;;) {
     const { ready, failures } = await observeDeployment(expected, { backendChanged })
-    if (ready) {
+    if (ready && readyBefore) {
       console.log(`Production serves ${expected} and is healthy.`)
       return 0
     }
@@ -64,7 +72,8 @@ async function main() {
       for (const failure of failures) console.error(`::error::${failure}`)
       return 1
     }
-    console.log(`Waiting for production: ${failures.join('; ')}`)
+    console.log(`Waiting for production: ${ready ? 'one more look' : failures.join('; ')}`)
+    readyBefore = ready
     await sleep(20_000)
   }
 }
