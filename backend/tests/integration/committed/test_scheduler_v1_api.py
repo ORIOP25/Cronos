@@ -458,9 +458,7 @@ async def test_scheduler_reads_do_not_select_the_complete_diff_json(db_session):
     assert current["deferred_published_debt"][0]["message"] == "Adiada."
     assert statements
     complete_column = [
-        statement
-        for statement in statements
-        if re.search(r"diff_json(?!\s*(?:\[|->))", statement)
+        statement for statement in statements if re.search(r"diff_json(?!\s*(?:\[|->))", statement)
     ]
     assert complete_column == []
 
@@ -471,6 +469,13 @@ async def test_scheduler_reads_do_not_select_the_complete_diff_json(db_session):
     assert thin["total_changes"] == 0
     assert len(thin["published_changes"]) == 1
     assert thin["deferred_published_debt"][0]["message"] == "Adiada."
+
+    for empty_diff in ({}, None, {"published_changes": None, "deferred_published_debt": None}):
+        proposal.diff_json = empty_diff
+        await db_session.commit()
+        empty_current = await current_proposal(db_session, seed.organization.id)
+        assert empty_current["published_changes"] == []
+        assert empty_current["deferred_published_debt"] == []
 
 
 async def test_job_and_proposal_reads_return_not_found_for_the_wrong_id(async_client, db_session):

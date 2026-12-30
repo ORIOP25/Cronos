@@ -10,7 +10,8 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import cast, func, select, type_coerce
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
@@ -691,16 +692,65 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
     return summary
 
 
-async def proposal_diff(db: AsyncSession, organization_id: int, proposal_id: int) -> dict | None:
-    proposal = await db.scalar(
-        select(SchedulerProposalV1).where(
-            SchedulerProposalV1.id == proposal_id,
-            SchedulerProposalV1.organization_id == organization_id,
+def _limited_diff_query(limit: int):
+    stored = func.coalesce(SchedulerProposalV1.diff_json, cast({}, JSONB))
+    path_vars = func.jsonb_build_object("last", limit - 1)
+
+    def sliced(key: str):
+        path = cast(f"$.{key}[0 to $last]", JSONPATH)
+        return type_coerce(
+            func.jsonb_path_query_array(stored, path, path_vars),
+            JSONB,
         )
+
+    total_changes = func.jsonb_array_length(
+        func.coalesce(SchedulerProposalV1.diff_json["physical"], cast([], JSONB))
+    ) + func.jsonb_array_length(
+        func.coalesce(SchedulerProposalV1.diff_json["groups"], cast([], JSONB))
     )
-    if proposal is None:
-        return None
-    diff = dict(proposal.diff_json or {})
+    return select(
+        (stored - "physical" - "groups" - "modular").label("rest"),
+        sliced("physical").label("physical"),
+        sliced("groups").label("groups"),
+        sliced("modular").label("modular"),
+        total_changes.label("total_changes"),
+    )
+
+
+async def proposal_diff(
+    db: AsyncSession,
+    organization_id: int,
+    proposal_id: int,
+    *,
+    limit: int | None = None,
+) -> dict | None:
+    if limit is None:
+        proposal = await db.scalar(
+            select(SchedulerProposalV1).where(
+                SchedulerProposalV1.id == proposal_id,
+                SchedulerProposalV1.organization_id == organization_id,
+            )
+        )
+        if proposal is None:
+            return None
+        diff = dict(proposal.diff_json or {})
+        total_changes = len(diff.get("physical") or ()) + len(diff.get("groups") or ())
+    else:
+        row = (
+            await db.execute(
+                _limited_diff_query(limit).where(
+                    SchedulerProposalV1.id == proposal_id,
+                    SchedulerProposalV1.organization_id == organization_id,
+                )
+            )
+        ).first()
+        if row is None:
+            return None
+        diff = dict(row.rest or {})
+        diff["physical"] = list(row.physical or [])
+        diff["groups"] = list(row.groups or [])
+        diff["modular"] = list(row.modular or [])
+        total_changes = int(row.total_changes or 0)
     # A diff stored before student groups has neither key.
     groups = diff.get("groups", [])
     published_changes = diff.get("published_changes", [])
@@ -723,6 +773,7 @@ async def proposal_diff(db: AsyncSession, organization_id: int, proposal_id: int
             db, organization_id, published_changes, names
         )
     diff["counts"] = {"group_changes": 0, **diff.get("counts", {})}
+    diff["total_changes"] = total_changes
     return diff
 
 

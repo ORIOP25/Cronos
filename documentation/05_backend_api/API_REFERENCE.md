@@ -295,6 +295,7 @@ The proposal must be `PENDING` and belong to the active school year, or the rout
 Preview slots set `can_complete` and `can_create_occurrence` to `false` and `blocked_reason` to `proposal_preview`.
 A preview omits operational substitution blocks and works before any version is active.
 `GET /scheduler/drafts/{proposal_id}/diff` lists the changes of student group lessons in `groups`, and their number in `counts.group_changes`.
+The optional `limit` (1 to 1000) caps `physical`, `groups` and `modular` per list while `total_changes` counts all physical and group rows and the other fields stay complete.
 Each row has `change_type` (`ADDED`, `REMOVED`, `MOVED`, or `ROOM_CHANGED`), `group_id`, `group_name`, and `before` and `after` (`date`, `start`, `end`, `room_id`, or `null`).
 Past and protected lessons are not listed. A change of teacher alone is not listed.
 There is no separate proposal-lesson listing route.

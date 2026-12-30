@@ -275,9 +275,10 @@ async def get_proposal_diff(
     proposal_id: int,
     db: deps.DbSession,
     current_user: deps.AdminActor,
+    limit: Annotated[int | None, Query(ge=1, le=1000)] = None,
 ) -> dict:
     """Physical changes and modular projection updates, separated."""
-    diff = await queries.proposal_diff(db, current_user.organization_id, proposal_id)
+    diff = await queries.proposal_diff(db, current_user.organization_id, proposal_id, limit=limit)
     if diff is None:
         _raise_scheduler_error(
             kind="not_found",
