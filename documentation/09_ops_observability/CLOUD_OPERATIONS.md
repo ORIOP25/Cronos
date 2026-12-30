@@ -66,7 +66,7 @@ railway variable list --service api --json | node -e "let d='';process.stdin.on(
 | `worker`, `scheduler-supervisor` | Compose shared environment plus `backend/.env` | Railway service variables |
 | Frontend | Root `.env` (`VITE_*` build arguments) | Cloudflare Pages build variables |
 
-Beat runs inside the supervisor and imports no task module. `backend/app/scheduler_v1_worker.py` imports the member and privacy tasks that the solver worker executes, and the supervisor imports only `backend/app/scheduler_recovery_worker.py`.
+Beat runs inside the supervisor and imports no task module. `backend/app/scheduler_v1_worker.py` imports the member and privacy tasks that the solver worker executes, and the supervisor imports only `backend/app/scheduler_recovery_worker.py`, which owns `scheduler.v1.supervise` and `scheduler.v1.settle_planned_credit`.
 In production, `Settings` validation runs in every process, so all three backend services need the production values.
 The [Deployment Runbook](DEPLOYMENT_RUNBOOK.md#secrets-and-environment) lists the required names.
 
@@ -88,7 +88,7 @@ For those, read the service logs:
 | Process | Evidence |
 | :--- | :--- |
 | `worker` | `railway logs --service worker` shows `scheduler_v1_phase_*` events after a generation. |
-| `scheduler-supervisor` | `railway logs --service scheduler-supervisor` shows the `scheduler.v1.supervise` task every 60 seconds and the `Beat` lines for the three periodic schedules. |
+| `scheduler-supervisor` | `railway logs --service scheduler-supervisor` shows the `scheduler.v1.supervise` task every 60 seconds, the hourly `scheduler.v1.settle_planned_credit` task, and the `Beat` lines for the four periodic schedules. |
 
 ## Contracts and Invariants
 

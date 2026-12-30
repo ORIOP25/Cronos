@@ -23,7 +23,9 @@ This is the minimum operating manual for the Cronos launch. It is not legal advi
 | Successful/compensated member access operation | Redact technical draft data immediately; delete after 30 days. |
 | Failed member access operation | Keep for 30 days; do not delete while support is pending; delete 30 days after resolution. |
 | Scheduler generation job | Keep operational history; no retention redaction or deletion worker. |
-| Schedule export record (`schedule_export`) | Tenant-scoped with forced RLS; stores export metadata, revision, SHA-256 hash, and compact eSchooling snapshot (IDs, dates, times, cancelled flag — no names). Kept with school data until organization erasure. |
+| Schedule export record (`schedule_export`) | Tenant-scoped with forced RLS; stores export metadata, revision, file name and size, SHA-256 hash, and compact eSchooling snapshot (IDs, dates, times, cancelled flag — no names). It never stores the PDF or ZIP file. Kept with school data until organization erasure. |
+| School import record (`school_import`) | Audit record of each loaded school plan or availability proposal workbook: kind, filename, SHA-256 hash, totals, author and date. It never stores the workbook file. Kept with school data until organization erasure. |
+| Teacher process number (`teacher.process_number`) | Optional unique text identifier per school, preserving leading zeros. Kept, exported and erased with the teacher record. |
 | Tutorial checkpoint | Browser-only, 30-day TTL; no server telemetry. |
 | School data | Keep during service or until the school instructs deletion. |
 | Legal acceptance | Keep for the necessary legal evidence period. |
@@ -31,6 +33,13 @@ This is the minimum operating manual for the Cronos launch. It is not legal advi
 The daily Celery task `privacy.run_maintenance` calls `PrivacyMaintenanceService` in
 `backend/app/services/privacy_maintenance_service.py`. It processes batches of at
 most 500 rows and logs counts only.
+
+## Public pages
+
+Both public pages use a secret link per school and are off by default.
+`/horario/:token` shows classes, subjects and rooms without teacher names.
+`/salas-livres/:token` shows rooms and their free hours for one day without teacher, class, subject or group names.
+Neither page needs a login, and neither page exposes internal identifiers.
 
 ## Rights request procedure
 

@@ -67,7 +67,7 @@ Deleting a GitHub secret does not revoke its provider token. Confirm any require
 4. Run the bootstrap job with temporary administrator access if required.
 5. Deploy the API and confirm readiness and revision.
 6. Deploy one worker with concurrency `1`.
-7. Deploy one supervisor replica and verify all three periodic tasks in its Beat log lines.
+7. Deploy one supervisor replica and verify all four periodic tasks in its Beat log lines.
 8. Build and publish the frontend with the same release identity.
 9. Configure domains and verify deep links, CORS, Clerk, and provider flows.
 
@@ -220,6 +220,7 @@ railway api 'query { environment(id: "<environment-id>") { serviceInstances { ed
 - Preserve existing mail records (Hostinger MX/SPF/DKIM, Resend `forms` records) during application DNS changes.
 - Configure `TRUSTED_PROXY_IPS` only for provider networks that the operator trusts.
 - On Railway, set `TRUSTED_PROXY_IPS=100.64.0.0/10`. This is the Railway proxy CGNAT range, seen in the production logs.
+- CI temporarily ignores `CVE-2026-137940` (Pillow TIFF overflow) in the [CI workflow](../../.github/workflows/ci.yml). Cronos renders PDF text and lines only through reportlab. Review the ignore when the Pillow fix is available.
 
 ## States and Transitions
 
@@ -241,7 +242,7 @@ downgrade the additive database migration during rollback.
 1. Check API `/health/live` and `/health/ready`.
 2. Compare `alembic current` with `alembic heads` for the deployed revision.
 3. Confirm worker registration for `scheduler.v1.run_next_job`.
-4. Confirm the supervisor's Beat schedules `members.run_scheduled_reconciliation`, `privacy.run_maintenance`, and `scheduler.v1.supervise`.
+4. Confirm the supervisor's Beat schedules `members.run_scheduled_reconciliation`, `privacy.run_maintenance`, `scheduler.v1.settle_planned_credit`, and `scheduler.v1.supervise`.
 5. Check that API, worker, supervisor, frontend, and migration reference the intended SHA.
    If queued jobs are old, treat that as an operational signal and verify the
    broker/dispatcher and worker on the same SHA; queued age alone does not

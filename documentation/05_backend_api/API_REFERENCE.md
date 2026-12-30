@@ -186,9 +186,10 @@ The `class_availability`, `teacher_availability` and `teacher_presence` resource
 | `PUT` | `/api/v1/school/calendar-events/{event_id}` | Admin |
 | `DELETE` | `/api/v1/school/calendar-events/{event_id}` | Admin |
 
+`POST /api/v1/school/settings/` also saves the lesson switches. Turning `lesson_logs_enabled` off while past published lessons or substitutions would count returns `409 lesson_credit_confirmation_required` with `context.lessons` and `context.minutes`; repeating the request with `confirm_lesson_credit: true` saves the switch and counts them automatically. Turning approval on without lesson logs returns `422 lesson_approval_requires_logs`, and turning logs off with pending approvals returns `409 lesson_approvals_pending`.
 School settings validate the combined stored and submitted dates.
 When the calendar and `preferred_end_date` change together, the scheduler year persists all three dates before recording the calendar change.
-Valid calendar replacements do not produce a constraint conflict. Invalid date combinations return `422`.
+Invalid date combinations return `422`.
 Schedule-priority settings return the 11 levels the school chooses and their recommended defaults. `finish_early` is fixed at the maximum and is not part of the contract. The update requires exactly those 11 criteria with integer levels from 0 to 4; a request with `finish_early` or a missing criterion returns `422 schedule_priorities_invalid`. A changed value invalidates a pending proposal. Saving the same resolved levels leaves the scheduler revision unchanged.
 Each `affected_availabilities` entry of `POST /school/grid-changes/preview` includes a `classes` list.
 The public timetable settings return `{enabled, token}`. Turning the link on the first time creates a 22-character token; turning it off keeps it, and `regenerate` replaces it. These writes are not scheduler state.
@@ -275,12 +276,16 @@ A group with stored group lessons cannot be deleted (`409` `resource_in_use`).
 | `GET` | `/api/v1/scheduler/drafts/{proposal_id}/diff` | Active |
 | `POST` | `/api/v1/scheduler/drafts/{proposal_id}/approve` | Admin |
 | `POST` | `/api/v1/scheduler/drafts/{proposal_id}/reject` | Admin |
+| `GET` | `/api/v1/scheduler/deadline-authorizations` | Admin; active school year only |
+| `POST` | `/api/v1/scheduler/deadline-authorizations` | Admin; idempotent grant for `class_ids` |
+| `DELETE` | `/api/v1/scheduler/deadline-authorizations/{class_id}` | Admin; returns `204` |
 | `GET` | `/api/v1/schedule/week` | Active; teacher scope is restricted; `room_id` and `proposal_id` admin only; rate limit `60/minute;600/hour` |
 | `GET` | `/api/v1/schedule/me/horizon` | Teacher; rate limit `300/hour` |
 | `PUT` | `/api/v1/schedule/operational-blocks/{id}/log` | Active; assigned teacher or admin |
 | `PUT` | `/api/v1/schedule/lessons/{lesson_id}/log` | Active; assigned teacher or admin |
 
 Scheduler status exposes `active_proposal_id` for the approved proposal linked to the active version, or `null` when absent.
+A deadline authorization lets an active class finish after `preferred_end_date`, up to `school_hard_end_date`. Each item carries the class, the granting membership and name, and the instant. Grant skips classes that are already authorized and refuses an archived, unknown or foreign class with `404 resource_not_found`; revocation deletes the row, records who acted and when, and leaves past lessons unchanged.
 `GET /scheduler/jobs/{job_id}` returns a `diagnostics` list with one proven entry per affected class. A proven joint isolation (`JOINT_NO_COMMON_TIME`) returns one entry per member class, each with the current class name and subject name, so the client can name every class and the subject. A class or subject deleted before the read keeps a null name and the client shows the generic message.
 Weekly schedule reads return published lesson intervals, resource identifiers, module projections, and operational log state.
 `GET /schedule/week?room_id=N` returns the week of one room for an admin: the room's lessons, the substitution blocks in that room and the room's group lessons, with a joint lesson as one block with all its classes. A lesson substituted in another room leaves the original room. `room_id` alone is a valid filter. A teacher without admin receives `403` with `teacher_schedule_forbidden`.
@@ -302,6 +307,7 @@ The API has no observability summary routes, no `POST /api/v1/occurrences/` crea
 | `GET` | `/api/v1/progression` | Admin |
 
 `GET /api/v1/progression` returns the read-only progression report of the active school year for one school.
+Each class carries `deadline_authorized`; the authorized classes come from `/api/v1/scheduler/deadline-authorizations`.
 Each class carries hours, school days left, weeks left, required weekly pace, and its risk status and causes, all defined in [`domain/progression.py`](../../backend/app/scheduler/domain/progression.py).
 The free hours of a class never exceed the school's class hour limits. The weekly limit of the current week also counts the lessons already given in it.
 `class_max_week_minutes` is the school's weekly limit or `null`; the class flag `above_35_hours` compares the pace with that limit, or with 35 hours without one. The teacher flag always uses 35 hours.

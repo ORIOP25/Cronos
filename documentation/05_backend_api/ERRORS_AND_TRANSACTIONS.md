@@ -82,8 +82,26 @@ becomes `422`.
 | `lesson_edit_refused` | `409` | The edit breaks something; `context.reasons` holds the codes of `Refusal` in `domain/manual_edit.py` |
 | `lesson_edit_locked` | `409` | Nobody can edit this lesson by hand; `context.lock` is `STARTED`, `RECORDED`, `FIXED_TIME` or `OUTDATED` |
 | `lesson_edit_not_last` | `409` | Only the last edit of a lesson of the active timetable can be undone |
+| `lesson_edit_same_place` | `422` | The moved lesson already occupies that hour and room |
+| `lesson_logs_disabled` | `409` | The school turned Sumários off; a lesson cannot be recorded |
+| `lesson_credit_confirmation_required` | `409` | Turning Sumários off would count past lessons; `context` has `lessons` and `minutes`. Repeat with `confirm_lesson_credit: true` |
+| `lesson_approval_requires_logs` | `422` | Lesson approval cannot be on while Sumários is off |
+| `lesson_approvals_pending` | `409` | Pending lesson approvals must be decided before Sumários is turned off |
+| `public_timetable_unavailable` | `404` | Unknown, disabled or replaced public timetable link, or deactivated school |
+| `public_class_not_found` | `404` | The class does not exist in the public timetable |
 | `free_rooms_unavailable` | `404` | Unknown, disabled or replaced free rooms link, or deactivated school |
 | `free_rooms_day_outside` | `422` | The chosen day is outside today to 14 days ahead |
+| `home_room_capacity` | `422` | The class home room has fewer seats than the class; `context` has the room name and capacity and the class size |
+| `building_last` | `409` | A school must keep at least one building |
+| `building_code_taken`, `building_name_taken` | `409` | Another building of the school uses the code or name |
+| `building_day_overlap` | `409` | The class already has another building schedule that overlaps this day period |
+| `role_type_not_found` | `422` | A role type name of the school plan workbook has no active role type |
+| `role_type_fixed` | `409` | A system role type cannot change or be removed |
+| `role_type_name_taken`, `role_type_code_taken` | `409` | Another role type of the school uses the name or code |
+| `MEETING_CONFIRMATION_REQUIRED` | `409` | The meeting withdraws published lessons; preview and confirm with `confirmation_fingerprint` |
+| `MEETING_STALE` | `409` | The affected lessons changed since the preview |
+| `MEETING_INVALID` | `400` | The meeting payload or participants are invalid |
+| `schedule_priorities_invalid` | `422` | The schedule priorities need exactly the 11 criteria with integer levels 0 to 4 |
 | `authentication_required` | `401` | Missing or invalid session |
 | `access_forbidden` | `403` | Insufficient capability or ownership |
 | `LEGAL_ACCEPTANCE_REQUIRED` | `409` | Organization must accept legal documents |

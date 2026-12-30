@@ -38,7 +38,7 @@ This prevents concurrent services from changing production-like schemas during s
 | `db-maintenance` | Maintenance profile | Run Alembic migrations |
 | `backend` | `127.0.0.1:8000` | FastAPI API |
 | `worker` | Internal only | Scheduler v1 generation tasks |
-| `scheduler-supervisor` | Internal only | Recovery-only worker on the `scheduler-supervisor` queue; its embedded Beat publishes hourly reconciliation, daily maintenance, and 60-second supervision |
+| `scheduler-supervisor` | Internal only | Recovery-only worker on the `scheduler-supervisor` queue; its embedded Beat publishes hourly reconciliation, hourly automatic count of past lessons, daily maintenance, and 60-second supervision |
 | `frontend` | `127.0.0.1:5173` | Nginx SPA (`local` target) and `/api/` proxy; Vite with the dev override |
 
 ## Data or Request Flow

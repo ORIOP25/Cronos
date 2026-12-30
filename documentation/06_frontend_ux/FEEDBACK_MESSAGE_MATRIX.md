@@ -87,6 +87,9 @@ Other client responses stay in context.
 | Save an internship flow | Success | — | Toast, 4 s | `CalendarSection` | — |
 | Save an internship flow | Stale preview | `CALENDAR_EVENT_STALE` | Persistent banner | `CalendarSection` | Repeat the preview |
 | Save an internship flow | Transient failure | Network, 429, 5xx | Toast, 6 s | `CalendarSection` | Retry |
+| Turn lesson logs off | Past lessons would count | `lesson_credit_confirmation_required` | Confirmation dialog with the lessons and time; confirming repeats with `confirm_lesson_credit: true` | `LessonSwitchesSection` | Confirm or cancel |
+| Move, create or remove a lesson by hand | Refused, locked or stale lesson | `lesson_edit_refused`, `lesson_edit_locked`, `lesson_changed` | Banner in place, or toast after removal | `LessonPlaces`, `CreateLessonModal`, `LessonLogModal` | Fix the choice or refresh the timetable |
+| Mark eSchooling as passed | Missing codes or empty dates | `eschooling_missing_codes`, `export_no_lessons` | Banner in the panel | `EschoolingPanel` | Fill the codes inline or change the dates |
 | Save the school period | Success | — | Toast, 4 s | `SettingsEditor` | — |
 | Sync automatic holidays | Failure with recovery | `HOLIDAY_SYNC_FAILED` | Banner with action | `SettingsEditor` | Disable holidays and save |
 | Validate school dates | Invalid group | Local validator | Banner near the group | `SettingsEditor` | Fix the dates |
