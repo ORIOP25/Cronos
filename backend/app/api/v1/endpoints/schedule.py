@@ -9,6 +9,7 @@ from app.api import deps
 from app.core.exceptions import AppError
 from app.core.ratelimit import limiter
 from app.scheduler.infrastructure import operations, publication
+from app.scheduler.infrastructure.steady_reads import steady_reads
 from app.services import schedule_service
 
 router = APIRouter()
@@ -129,24 +130,25 @@ async def get_week_schedule(
     if effective_class_id is None and effective_teacher_id is None and room_id is None:
         _raise_schedule_error(400, "week_filter_required", WEEK_FILTER_REQUIRED_MSG)
 
-    try:
-        v1_slots = await operations.week_schedule(
-            db,
-            current_user.organization_id,
-            week_start=week_start,
-            class_id=effective_class_id,
-            teacher_id=effective_teacher_id,
-            room_id=room_id,
-            proposal_id=proposal_id,
-        )
-    except operations.ProposalPreviewNotFound:
-        _raise_schedule_error(404, "proposal_not_found", ERR_PROPOSAL_NOT_FOUND)
-    slots = v1_slots or []
-    if not is_admin:
-        visible = await publication.visible_until(db, current_user.organization_id)
-        if visible.enabled:
-            slots = [slot for slot in slots if _slot_in_visible_period(slot, visible)]
-    return slots
+    async with steady_reads(db):
+        try:
+            v1_slots = await operations.week_schedule(
+                db,
+                current_user.organization_id,
+                week_start=week_start,
+                class_id=effective_class_id,
+                teacher_id=effective_teacher_id,
+                room_id=room_id,
+                proposal_id=proposal_id,
+            )
+        except operations.ProposalPreviewNotFound:
+            _raise_schedule_error(404, "proposal_not_found", ERR_PROPOSAL_NOT_FOUND)
+        slots = v1_slots or []
+        if not is_admin:
+            visible = await publication.visible_until(db, current_user.organization_id)
+            if visible.enabled:
+                slots = [slot for slot in slots if _slot_in_visible_period(slot, visible)]
+        return slots
 
 
 LESSON_LOG_ACCESS_DENIED = "Acesso negado."

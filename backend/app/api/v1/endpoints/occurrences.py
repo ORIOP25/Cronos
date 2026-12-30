@@ -19,6 +19,7 @@ from app import schemas
 from app.api import deps
 from app.scheduler.infrastructure import absence_period as absence_period_v1
 from app.scheduler.infrastructure import occurrences as occurrences_v1
+from app.scheduler.infrastructure.steady_reads import steady_reads
 
 # Constante reutilizada (SonarQube S1192)
 OCCURRENCE_NOT_FOUND_MSG = "Ocorrência não encontrada"
@@ -53,16 +54,17 @@ async def list_occurrences(
     """Devolve ocorrências de aulas com filtros opcionais."""
     organization_id = current_user.organization_id
 
-    return await occurrences_v1.list_occurrences(
-        db,
-        organization_id,
-        class_id=class_id,
-        date_from=date_from,
-        date_to=date_to,
-        status_filter=status,
-        skip=skip,
-        limit=limit,
-    )
+    async with steady_reads(db):
+        return await occurrences_v1.list_occurrences(
+            db,
+            organization_id,
+            class_id=class_id,
+            date_from=date_from,
+            date_to=date_to,
+            status_filter=status,
+            skip=skip,
+            limit=limit,
+        )
 
 
 @router.get(
