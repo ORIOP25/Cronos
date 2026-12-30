@@ -226,6 +226,7 @@ function getDraftDiff(scenario, draftId) {
       room_changed: 0,
       modular_updates: isRecovery ? 0 : 1,
     },
+    total_changes: 1,
   }
 }
 

@@ -10,8 +10,10 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import cast, func, select, type_coerce
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app import models
 from app.scheduler.domain.diagnostics import DiagnosisCode
@@ -413,6 +415,7 @@ async def scheduler_status(db: AsyncSession, organization_id: int, *, now_utc: d
     active_job = eligibility.pop("active_job")
     proposal = await db.scalar(
         select(SchedulerProposalV1)
+        .options(defer(SchedulerProposalV1.diff_json, raiseload=True))
         .where(
             SchedulerProposalV1.organization_id == organization_id,
             SchedulerProposalV1.school_year_id == year.id,
@@ -468,9 +471,14 @@ async def get_job(db: AsyncSession, organization_id: int, job_id: int) -> dict |
     if job is None:
         return None
     summary = await _job_summary(db, job)
-    proposal = await db.scalar(
-        select(SchedulerProposalV1).where(SchedulerProposalV1.job_id == job.id)
-    )
+    proposal = (
+        await db.execute(
+            select(SchedulerProposalV1.id, SchedulerProposalV1.metrics_json).where(
+                SchedulerProposalV1.job_id == job.id,
+                SchedulerProposalV1.organization_id == organization_id,
+            )
+        )
+    ).first()
     summary["proposal_id"] = proposal.id if proposal is not None else None
     summary["summary"] = dict(proposal.metrics_json) if proposal is not None else None
     summary["diagnostics"] = await _job_diagnostics(db, organization_id, job.diagnostics_json)
@@ -626,6 +634,7 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
         return None
     proposal = await db.scalar(
         select(SchedulerProposalV1)
+        .options(defer(SchedulerProposalV1.diff_json, raiseload=True))
         .where(
             SchedulerProposalV1.organization_id == organization_id,
             SchedulerProposalV1.school_year_id == year.id,
@@ -645,8 +654,18 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
     )
     job = await db.scalar(select(SchedulerJobV1).where(SchedulerJobV1.id == proposal.job_id))
     summary["strategy"] = job.strategy if job is not None else None
-    diff_json = proposal.diff_json or {}
-    published_changes = diff_json.get("published_changes") or []
+    published_changes, deferred_published_debt = (
+        await db.execute(
+            select(
+                SchedulerProposalV1.diff_json["published_changes"],
+                SchedulerProposalV1.diff_json["deferred_published_debt"],
+            ).where(
+                SchedulerProposalV1.id == proposal.id,
+                SchedulerProposalV1.organization_id == organization_id,
+            )
+        )
+    ).one()
+    published_changes = published_changes or []
     if published_changes:
         group_ids = {
             row["group_id"] for row in published_changes if row.get("group_id") is not None
@@ -669,20 +688,69 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
         )
     else:
         summary["published_changes"] = []
-    summary["deferred_published_debt"] = list(diff_json.get("deferred_published_debt") or [])
+    summary["deferred_published_debt"] = list(deferred_published_debt or [])
     return summary
 
 
-async def proposal_diff(db: AsyncSession, organization_id: int, proposal_id: int) -> dict | None:
-    proposal = await db.scalar(
-        select(SchedulerProposalV1).where(
-            SchedulerProposalV1.id == proposal_id,
-            SchedulerProposalV1.organization_id == organization_id,
+def _limited_diff_query(limit: int):
+    stored = func.coalesce(SchedulerProposalV1.diff_json, cast({}, JSONB))
+    path_vars = func.jsonb_build_object("last", limit - 1)
+
+    def sliced(key: str):
+        path = cast(f"$.{key}[0 to $last]", JSONPATH)
+        return type_coerce(
+            func.jsonb_path_query_array(stored, path, path_vars),
+            JSONB,
         )
+
+    total_changes = func.jsonb_array_length(
+        func.coalesce(SchedulerProposalV1.diff_json["physical"], cast([], JSONB))
+    ) + func.jsonb_array_length(
+        func.coalesce(SchedulerProposalV1.diff_json["groups"], cast([], JSONB))
     )
-    if proposal is None:
-        return None
-    diff = dict(proposal.diff_json or {})
+    return select(
+        (stored - "physical" - "groups" - "modular").label("rest"),
+        sliced("physical").label("physical"),
+        sliced("groups").label("groups"),
+        sliced("modular").label("modular"),
+        total_changes.label("total_changes"),
+    )
+
+
+async def proposal_diff(
+    db: AsyncSession,
+    organization_id: int,
+    proposal_id: int,
+    *,
+    limit: int | None = None,
+) -> dict | None:
+    if limit is None:
+        proposal = await db.scalar(
+            select(SchedulerProposalV1).where(
+                SchedulerProposalV1.id == proposal_id,
+                SchedulerProposalV1.organization_id == organization_id,
+            )
+        )
+        if proposal is None:
+            return None
+        diff = dict(proposal.diff_json or {})
+        total_changes = len(diff.get("physical") or ()) + len(diff.get("groups") or ())
+    else:
+        row = (
+            await db.execute(
+                _limited_diff_query(limit).where(
+                    SchedulerProposalV1.id == proposal_id,
+                    SchedulerProposalV1.organization_id == organization_id,
+                )
+            )
+        ).first()
+        if row is None:
+            return None
+        diff = dict(row.rest or {})
+        diff["physical"] = list(row.physical or [])
+        diff["groups"] = list(row.groups or [])
+        diff["modular"] = list(row.modular or [])
+        total_changes = int(row.total_changes or 0)
     # A diff stored before student groups has neither key.
     groups = diff.get("groups", [])
     published_changes = diff.get("published_changes", [])
@@ -705,6 +773,7 @@ async def proposal_diff(db: AsyncSession, organization_id: int, proposal_id: int
             db, organization_id, published_changes, names
         )
     diff["counts"] = {"group_changes": 0, **diff.get("counts", {})}
+    diff["total_changes"] = total_changes
     return diff
 
 

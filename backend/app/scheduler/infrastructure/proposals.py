@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app import models
 from app.scheduler.application.publishing import ProposalPayload, plan_recovery_allocations
@@ -528,6 +529,7 @@ async def persist_proposal(
     )
     pending = await db.scalar(
         select(SchedulerProposalV1)
+        .options(defer(SchedulerProposalV1.diff_json, raiseload=True))
         .where(
             SchedulerProposalV1.organization_id == organization_id,
             SchedulerProposalV1.school_year_id == state.school_year_id,
@@ -780,7 +782,9 @@ async def approve_proposal(
 ) -> ApprovalResult:
     """Revalidate and activate one pending proposal in a single transaction."""
     proposal = await db.scalar(
-        select(SchedulerProposalV1).where(
+        select(SchedulerProposalV1)
+        .options(defer(SchedulerProposalV1.diff_json, raiseload=True))
+        .where(
             SchedulerProposalV1.id == proposal_id,
             SchedulerProposalV1.organization_id == organization_id,
         )
@@ -797,6 +801,7 @@ async def approve_proposal(
     )
     proposal = await db.scalar(
         select(SchedulerProposalV1)
+        .options(defer(SchedulerProposalV1.diff_json, raiseload=True))
         .where(
             SchedulerProposalV1.id == proposal_id,
             SchedulerProposalV1.organization_id == organization_id,
@@ -1206,6 +1211,7 @@ async def reject_proposal(
     """Audited rejection; it does not unlock an arbitrary reroll."""
     proposal = await db.scalar(
         select(SchedulerProposalV1)
+        .options(defer(SchedulerProposalV1.diff_json, raiseload=True))
         .where(
             SchedulerProposalV1.id == proposal_id,
             SchedulerProposalV1.organization_id == organization_id,

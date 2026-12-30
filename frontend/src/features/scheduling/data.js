@@ -1,4 +1,4 @@
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useApiClient } from '../../ApiClientContext'
 import { invalidatePreparationQueries } from '../readiness/data'
 import { DYNAMIC_OPTS, EPHEMERAL_GC_TIME, HEAVY_GC_TIME, invalidateOrgQueries, orgQueryKey } from '../queryKeys'
@@ -48,17 +48,18 @@ export const useCurrentDraftSummary = (enabled = true) => {
 /**
  * Diff entre um rascunho e o horário ativo.
  */
-export const useScheduleDiff = (draftId, enabled = true) => {
+export const useScheduleDiff = (draftId, enabled = true, limit) => {
   const apiClient = useApiClient()
   const orgId = useOrganization().organization?.id
   return useQuery({
-    queryKey: orgQueryKey('schedule-diff', orgId, draftId),
+    queryKey: orgQueryKey('schedule-diff', orgId, draftId, limit),
     queryFn: async () => {
-      return apiClient.get(`/scheduler/drafts/${draftId}/diff`)
+      return apiClient.get(`/scheduler/drafts/${draftId}/diff`, { params: { limit } })
     },
     enabled: Boolean(orgId) && Boolean(draftId) && enabled,
     ...DYNAMIC_OPTS,
     gcTime: EPHEMERAL_GC_TIME,
+    placeholderData: keepPreviousData,
   })
 }
 
