@@ -314,6 +314,9 @@ async def test_pending_proposal_diff_and_approval_through_the_api(
     assert payload["counts"]["added"] >= 1
     assert payload["physical"] and payload["modular"] == []
     assert len(payload["physical"]) > 1
+    assert {(row["class_name"], row["subject_name"]) for row in payload["physical"]} == {
+        (seed.class_.name, seed.subject.name)
+    }
     assert payload["total_changes"] == len(payload["physical"]) + len(payload["groups"])
 
     limited = await async_client.get(

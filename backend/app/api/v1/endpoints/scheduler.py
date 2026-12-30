@@ -275,7 +275,7 @@ async def get_proposal_diff(
     proposal_id: int,
     db: deps.DbSession,
     current_user: deps.AdminActor,
-    limit: Annotated[int | None, Query(ge=1, le=1000)] = None,
+    limit: Annotated[int, Query(ge=1, le=queries.MAX_DIFF_ROWS)] = queries.MAX_DIFF_ROWS,
 ) -> dict:
     """Physical changes and modular projection updates, separated."""
     diff = await queries.proposal_diff(db, current_user.organization_id, proposal_id, limit=limit)

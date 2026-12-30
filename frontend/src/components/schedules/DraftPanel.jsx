@@ -401,12 +401,17 @@ function changeSummary(diff) {
     .map(([key, label]) => `${label}: ${counts[key]}`)
 }
 
+const lessonName = (row) => [
+  row.class_name || `Turma ${row.class_id}`,
+  row.subject_name || `Disciplina ${row.subject_id}`,
+].join(' · ')
+
 /** Lesson rows of the diff; a group lesson is named by its group, not by class and subject. */
 const lessonChanges = (diff) => [
   ...(diff?.physical || []).map((row) => ({
     ...row,
     key: `physical-${row.lesson_id}-${row.change_type}`,
-    name: `Turma ${row.class_id} · Disciplina ${row.subject_id}`,
+    name: lessonName(row),
   })),
   ...(diff?.groups || []).map((row, index) => ({
     ...row,
@@ -523,7 +528,7 @@ function DraftDiff({ proposalId }) {
                 <strong>{CHANGE_LABELS[row.change_type] || 'Alteração'}</strong>
                 {' · '}{row.name}
                 {row.before?.date && row.after?.date && row.before.date !== row.after.date
-                  ? <span className="text-muted"> · {row.before.date} → {row.after.date}</span>
+                  ? <span className="text-muted"> · {formatDate(row.before.date)} → {formatDate(row.after.date)}</span>
                   : null}
                 {Array.isArray(row.joint_class_ids) && row.joint_class_ids.length > 0 && (
                   <CBadge color="info" className="ms-1">Conjunta</CBadge>
@@ -533,7 +538,7 @@ function DraftDiff({ proposalId }) {
             {(diff?.modular || []).slice(0, 20).map(row => (
               <div key={`modular-${row.lesson_id}`} className="small border-top pt-2">
                 <strong>Previsão modular</strong>
-                {' · '}Turma {row.class_id} · Disciplina {row.subject_id}
+                {' · '}{lessonName(row)}
               </div>
             ))}
           </div>
@@ -840,7 +845,7 @@ const DraftPanel = ({
             {showDiff ? 'Ocultar alterações' : 'Ver alterações'}
           </CButton>
 
-          {showDiff && <DraftDiff proposalId={proposalId} />}
+          {showDiff && <DraftDiff key={proposalId} proposalId={proposalId} />}
         </div>
 
         <div className="d-flex gap-2 ms-auto">

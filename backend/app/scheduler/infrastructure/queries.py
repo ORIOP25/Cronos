@@ -670,19 +670,7 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
         group_ids = {
             row["group_id"] for row in published_changes if row.get("group_id") is not None
         }
-        group_names: dict[int, str] = {}
-        if group_ids:
-            group = models.StudentGroup
-            group_names = dict(
-                (
-                    await db.execute(
-                        select(group.id, group.name).where(
-                            group.organization_id == organization_id,
-                            group.id.in_(group_ids),
-                        )
-                    )
-                ).all()
-            )
+        group_names = await _names_by_id(db, organization_id, models.StudentGroup, group_ids)
         summary["published_changes"] = await _enrich_published_changes(
             db, organization_id, published_changes, group_names
         )
@@ -692,7 +680,11 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
     return summary
 
 
+MAX_DIFF_ROWS = 1000
+
+
 def _limited_diff_query(limit: int):
+    """The stored diff with each long list cut in the database: a full year takes 12 MB."""
     stored = func.coalesce(SchedulerProposalV1.diff_json, cast({}, JSONB))
     path_vars = func.jsonb_build_object("last", limit - 1)
 
@@ -722,59 +714,67 @@ async def proposal_diff(
     organization_id: int,
     proposal_id: int,
     *,
-    limit: int | None = None,
+    limit: int = MAX_DIFF_ROWS,
 ) -> dict | None:
-    if limit is None:
-        proposal = await db.scalar(
-            select(SchedulerProposalV1).where(
+    row = (
+        await db.execute(
+            _limited_diff_query(limit).where(
                 SchedulerProposalV1.id == proposal_id,
                 SchedulerProposalV1.organization_id == organization_id,
             )
         )
-        if proposal is None:
-            return None
-        diff = dict(proposal.diff_json or {})
-        total_changes = len(diff.get("physical") or ()) + len(diff.get("groups") or ())
-    else:
-        row = (
-            await db.execute(
-                _limited_diff_query(limit).where(
-                    SchedulerProposalV1.id == proposal_id,
-                    SchedulerProposalV1.organization_id == organization_id,
-                )
-            )
-        ).first()
-        if row is None:
-            return None
-        diff = dict(row.rest or {})
-        diff["physical"] = list(row.physical or [])
-        diff["groups"] = list(row.groups or [])
-        diff["modular"] = list(row.modular or [])
-        total_changes = int(row.total_changes or 0)
-    # A diff stored before student groups has neither key.
-    groups = diff.get("groups", [])
+    ).first()
+    if row is None:
+        return None
+    diff = {
+        **row.rest,
+        "physical": row.physical,
+        "groups": row.groups,
+        "modular": row.modular,
+        "total_changes": row.total_changes,
+    }
+    groups = diff["groups"]
     published_changes = diff.get("published_changes", [])
     group_ids = {row["group_id"] for row in groups if row.get("group_id") is not None} | {
         row["group_id"] for row in published_changes if row.get("group_id") is not None
     }
-    names: dict[int, str] = {}
-    if group_ids:
-        group = models.StudentGroup
-        rows = await db.execute(
-            select(group.id, group.name).where(
-                group.organization_id == organization_id,
-                group.id.in_(group_ids),
-            )
-        )
-        names = dict(rows.all())
+    names = await _names_by_id(db, organization_id, models.StudentGroup, group_ids)
     diff["groups"] = [{**row, "group_name": names.get(row["group_id"])} for row in groups]
+    lessons = [*diff["physical"], *diff["modular"]]
+    class_names = await _names_by_id(
+        db, organization_id, models.Class, {row["class_id"] for row in lessons}
+    )
+    subject_names = await _names_by_id(
+        db, organization_id, models.Subject, {row["subject_id"] for row in lessons}
+    )
+    for key in ("physical", "modular"):
+        diff[key] = [
+            {
+                **row,
+                "class_name": class_names.get(row["class_id"]),
+                "subject_name": subject_names.get(row["subject_id"]),
+            }
+            for row in diff[key]
+        ]
     if published_changes:
         diff["published_changes"] = await _enrich_published_changes(
             db, organization_id, published_changes, names
         )
     diff["counts"] = {"group_changes": 0, **diff.get("counts", {})}
-    diff["total_changes"] = total_changes
     return diff
+
+
+async def _names_by_id(
+    db: AsyncSession, organization_id: int, model, ids: set[int]
+) -> dict[int, str]:
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(model.id, model.name).where(
+            model.organization_id == organization_id, model.id.in_(ids)
+        )
+    )
+    return dict(rows.all())
 
 
 async def _enrich_published_changes(
@@ -804,42 +804,9 @@ async def _enrich_published_changes(
         if isinstance(view, dict) and view.get("teacher_id") is not None
     }
 
-    class_names: dict[int, str] = {}
-    if class_ids:
-        class_names = dict(
-            (
-                await db.execute(
-                    select(models.Class.id, models.Class.name).where(
-                        models.Class.organization_id == organization_id,
-                        models.Class.id.in_(class_ids),
-                    )
-                )
-            ).all()
-        )
-    subject_names: dict[int, str] = {}
-    if subject_ids:
-        subject_names = dict(
-            (
-                await db.execute(
-                    select(models.Subject.id, models.Subject.name).where(
-                        models.Subject.organization_id == organization_id,
-                        models.Subject.id.in_(subject_ids),
-                    )
-                )
-            ).all()
-        )
-    room_names: dict[int, str] = {}
-    if room_ids:
-        room_names = dict(
-            (
-                await db.execute(
-                    select(models.Room.id, models.Room.name).where(
-                        models.Room.organization_id == organization_id,
-                        models.Room.id.in_(room_ids),
-                    )
-                )
-            ).all()
-        )
+    class_names = await _names_by_id(db, organization_id, models.Class, class_ids)
+    subject_names = await _names_by_id(db, organization_id, models.Subject, subject_ids)
+    room_names = await _names_by_id(db, organization_id, models.Room, room_ids)
     teacher_names: dict[int, str] = {}
     if teacher_ids:
         teacher_names = dict(

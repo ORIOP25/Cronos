@@ -3402,6 +3402,8 @@ class SchedulerV1PhysicalChangeRead(BaseModel):
     lesson_id: int
     class_id: int
     subject_id: int
+    class_name: str | None = None
+    subject_name: str | None = None
     before: dict | None = None
     after: dict | None = None
 
@@ -3410,6 +3412,8 @@ class SchedulerV1ModularChangeRead(BaseModel):
     lesson_id: int
     class_id: int
     subject_id: int
+    class_name: str | None = None
+    subject_name: str | None = None
     before: list[dict] = Field(default_factory=list)
     after: list[dict] = Field(default_factory=list)
 

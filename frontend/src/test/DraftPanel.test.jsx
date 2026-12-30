@@ -206,7 +206,7 @@ describe('DraftPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ver alterações' }))
 
     expect(screen.getByText('Aulas de grupo: 2')).toBeInTheDocument()
-    expect(screen.getByText('Movido').parentElement).toHaveTextContent('Movido · Aula de grupo Alemão · 2025-09-23 → 2025-09-24')
+    expect(screen.getByText('Movido').parentElement).toHaveTextContent('Movido · Aula de grupo Alemão · 23/09/2025 → 24/09/2025')
     expect(screen.getByText('Removido').parentElement).toHaveTextContent('Removido · Aula de grupo')
   })
 
@@ -246,6 +246,32 @@ describe('DraftPanel', () => {
     expect(screen.getAllByText('Adicionado')).toHaveLength(55)
     expect(screen.getByText(/Turma 61 · Disciplina 63/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Mostrar mais alterações' })).not.toBeInTheDocument()
+  })
+
+  it('names the class and the subject of a changed lesson', () => {
+    useScheduleDiff.mockImplementation(() => ({
+      data: {
+        ...diff,
+        physical: [{
+          change_type: 'MOVED',
+          lesson_id: 1,
+          class_id: 7,
+          subject_id: 9,
+          class_name: '1.º TAS',
+          subject_name: 'Inglês',
+          before: { date: '2025-09-23' },
+          after: { date: '2025-09-24' },
+        }],
+      },
+      isLoading: false,
+    }))
+
+    render(<DraftPanel draft={proposal} onApprove={vi.fn()} onReject={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ver alterações' }))
+
+    expect(screen.getByText('Movido').parentElement).toHaveTextContent(
+      'Movido · 1.º TAS · Inglês · 23/09/2025 → 24/09/2025',
+    )
   })
 
   it('stops asking for rows at 1000 and explains the cap', () => {
