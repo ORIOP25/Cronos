@@ -53,12 +53,8 @@ def _outcome(function, day: date, local_time: time, zone: ZoneInfo):
 
 
 def _days_around_changes(zone: ZoneInfo) -> tuple[date, ...]:
-    changes = [
-        day for year in (2026, 2027) for day in _clock_change_days(zone, year)
-    ]
-    days = {
-        change + timedelta(days=offset) for change in changes for offset in (-1, 0, 1)
-    }
+    changes = [day for year in (2026, 2027) for day in _clock_change_days(zone, year)]
+    days = {change + timedelta(days=offset) for change in changes for offset in (-1, 0, 1)}
     first, last = ORDINARY_WEEK
     days.update(first + timedelta(days=offset) for offset in range((last - first).days + 1))
     return tuple(sorted(days))

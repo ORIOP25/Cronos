@@ -630,9 +630,7 @@ def test_teacher_window_capacity_matches_reference_on_seeded_random_calendars() 
         class_impossible = {}
         class_dated = {}
         for class_id in class_ids:
-            class_blocked[class_id] = frozenset(
-                rng.sample(days, rng.randint(0, min(3, len(days))))
-            )
+            class_blocked[class_id] = frozenset(rng.sample(days, rng.randint(0, min(3, len(days)))))
             class_impossible[class_id] = frozenset(
                 rng.sample(slot_ids, rng.randint(0, min(3, len(slot_ids))))
             )
