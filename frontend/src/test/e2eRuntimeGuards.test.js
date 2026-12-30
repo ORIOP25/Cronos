@@ -66,17 +66,24 @@ describe('E2E runtime guard classifiers', () => {
   })
 
   it.each([
-    ['session token', '/v1/client/sessions/sess_1/tokens?__clerk_api_version=2026-11-18'],
-    ['environment', '/v1/environment?_method=PATCH'],
-  ])('ignores a Clerk %s request only when a navigation cancelled it', (_label, path) => {
+    ['Clerk session token', 'https://welcomed-cat-83.clerk.accounts.dev/v1/client/sessions/sess_1/tokens?__clerk_api_version=2026-11-18'],
+    ['Clerk environment', 'https://welcomed-cat-83.clerk.accounts.dev/v1/environment?_method=PATCH'],
+    ['preview', `${baseUrl}/api/v1/school-rules/preview`],
+  ])('ignores a %s request only when a navigation cancelled it', (_label, url) => {
     const failure = {
       method: 'POST',
-      url: `https://welcomed-cat-83.clerk.accounts.dev${path}`,
+      url,
       errorText: 'net::ERR_ABORTED',
     }
     expect(getRequestFailureError({ ...failure, cancelledByNavigation: true }, { baseUrl })).toBeNull()
     expect(getRequestFailureError(failure, { baseUrl })).toContain('Network request failed')
     expect(getRequestFailureError({ ...failure, cancelledByNavigation: true, errorText: 'net::ERR_CONNECTION_REFUSED' }, { baseUrl })).toContain('Network request failed')
+  })
+
+  it('fails a write that a navigation cancelled because its outcome is unknown', () => {
+    expect(getRequestFailureError({
+      method: 'POST', url: `${baseUrl}/api/v1/school-rules`, errorText: 'net::ERR_ABORTED', cancelledByNavigation: true,
+    }, { baseUrl })).toContain('Network request failed')
   })
 
   it('fails an aborted Clerk organization write because its outcome is unknown', () => {
