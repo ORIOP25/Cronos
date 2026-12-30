@@ -482,13 +482,21 @@ function shortfallText({ sentence, missing_minutes: minutes }) {
   return `${sentence}${stop} ${minutes === 60 ? 'Falta' : 'Faltam'} ${exceptionHours(minutes)}.`
 }
 
+const DIFF_PAGE_SIZE = 50
+const DIFF_MAX_ROWS = 1000
+
 // Only mounted while the panel is open, so closing it releases the diff query.
 function DraftDiff({ proposalId }) {
-  const { data: diff, isLoading } = useScheduleDiff(proposalId, true)
+  const [visibleCount, setVisibleCount] = useState(DIFF_PAGE_SIZE)
+  const limit = Math.min(visibleCount, DIFF_MAX_ROWS)
+  const { data: diff, isLoading } = useScheduleDiff(proposalId, true, limit)
   const isFirstGeneration = diff?.is_first_generation === true
   const summaries = useMemo(() => changeSummary(diff), [diff])
   const rows = useMemo(() => lessonChanges(diff), [diff])
-  const changesMore = useShowMore(rows.length)
+  const totalChanges = diff?.total_changes ?? 0
+  const hasMore = totalChanges > visibleCount && visibleCount < DIFF_MAX_ROWS
+  const atCap = totalChanges > DIFF_MAX_ROWS && visibleCount >= DIFF_MAX_ROWS
+  const showMore = () => setVisibleCount(count => Math.min(count + DIFF_PAGE_SIZE, DIFF_MAX_ROWS))
 
   return (
     <div className="mt-3">
@@ -510,7 +518,7 @@ function DraftDiff({ proposalId }) {
             )}
           </div>
           <div className="d-flex flex-column gap-2">
-            {rows.slice(0, changesMore.visibleCount).map(row => (
+            {rows.slice(0, visibleCount).map(row => (
               <div key={row.key} className="small border-top pt-2">
                 <strong>{CHANGE_LABELS[row.change_type] || 'Alteração'}</strong>
                 {' · '}{row.name}
@@ -529,7 +537,7 @@ function DraftDiff({ proposalId }) {
               </div>
             ))}
           </div>
-          {changesMore.hasMore && (
+          {hasMore && (
             <CButton
               type="button"
               color="secondary"
@@ -537,10 +545,15 @@ function DraftDiff({ proposalId }) {
               size="sm"
               className="mt-3"
               aria-label="Mostrar mais alterações"
-              onClick={changesMore.showMore}
+              onClick={showMore}
             >
               Mostrar mais
             </CButton>
+          )}
+          {atCap && (
+            <div className="small text-muted mt-3">
+              Só são mostradas as primeiras 1000 alterações.
+            </div>
           )}
         </>
       )}

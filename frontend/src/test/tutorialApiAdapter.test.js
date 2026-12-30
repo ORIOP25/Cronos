@@ -237,6 +237,7 @@ describe('tutorial v3 local API adapter', () => {
     expect((await runtime.request('/scheduler/drafts/71/diff')).data).toMatchObject({
       is_first_generation: true,
       counts: { moved: 1 },
+      total_changes: 1,
     })
     const approved = await runtime.request('/scheduler/drafts/71/approve', { method: 'post' })
     expect(approved.data).toMatchObject({ proposal_id: 71, status: 'APPROVED' })

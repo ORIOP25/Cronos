@@ -38,6 +38,7 @@ const diff = {
   ],
   modular: [],
   counts: { added: 1, moved: 0, removed: 0, room_changed: 0, modular_updates: 0 },
+  total_changes: 1,
 }
 
 describe('DraftPanel', () => {
@@ -128,7 +129,7 @@ describe('DraftPanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Ver alterações' }))
 
-    expect(useScheduleDiff).toHaveBeenLastCalledWith(42, true)
+    expect(useScheduleDiff).toHaveBeenLastCalledWith(42, true, 50)
     expect(screen.getByText('Adicionado: 1')).toBeInTheDocument()
   })
 
@@ -209,7 +210,7 @@ describe('DraftPanel', () => {
     expect(screen.getByText('Removido').parentElement).toHaveTextContent('Removido · Aula de grupo')
   })
 
-  it('caps the lesson changes at 50 with Mostrar mais and reveals the rest', () => {
+  it('asks for 50 rows, then 50 more with Mostrar mais, and stops when all rows are visible', () => {
     const physical = Array.from({ length: 55 }, (_, index) => ({
       change_type: 'ADDED',
       lesson_id: index + 1,
@@ -218,17 +219,19 @@ describe('DraftPanel', () => {
       before: null,
       after: { date: '2025-09-23' },
     }))
-    useScheduleDiff.mockImplementation(() => ({
+    useScheduleDiff.mockImplementation((_proposalId, _enabled, limit) => ({
       data: {
         ...diff,
-        physical,
+        physical: physical.slice(0, limit),
         counts: { added: 55, moved: 0, removed: 0, room_changed: 0, modular_updates: 0 },
+        total_changes: 55,
       },
       isLoading: false,
     }))
 
     render(<DraftPanel draft={proposal} onApprove={vi.fn()} onReject={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Ver alterações' }))
+    expect(useScheduleDiff).toHaveBeenLastCalledWith(42, true, 50)
 
     expect(screen.getByText('Adicionado: 55')).toBeInTheDocument()
     expect(screen.getAllByText('Adicionado')).toHaveLength(50)
@@ -238,10 +241,40 @@ describe('DraftPanel', () => {
     const more = screen.getByRole('button', { name: 'Mostrar mais alterações' })
     expect(more).toHaveTextContent('Mostrar mais')
     fireEvent.click(more)
+    expect(useScheduleDiff).toHaveBeenLastCalledWith(42, true, 100)
 
     expect(screen.getAllByText('Adicionado')).toHaveLength(55)
     expect(screen.getByText(/Turma 61 · Disciplina 63/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Mostrar mais alterações' })).not.toBeInTheDocument()
+  })
+
+  it('stops asking for rows at 1000 and explains the cap', () => {
+    useScheduleDiff.mockImplementation((_proposalId, _enabled, limit) => ({
+      data: {
+        ...diff,
+        physical: [],
+        groups: [],
+        counts: { added: 1050, moved: 0, removed: 0, room_changed: 0, modular_updates: 0 },
+        total_changes: 1050,
+        requestedLimit: limit,
+      },
+      isLoading: false,
+    }))
+
+    render(<DraftPanel draft={proposal} onApprove={vi.fn()} onReject={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ver alterações' }))
+
+    let clicks = 0
+    while (screen.queryByRole('button', { name: 'Mostrar mais alterações' })) {
+      fireEvent.click(screen.getByRole('button', { name: 'Mostrar mais alterações' }))
+      clicks += 1
+      expect(clicks).toBeLessThan(25)
+    }
+
+    expect(clicks).toBe(19)
+    expect(useScheduleDiff).toHaveBeenLastCalledWith(42, true, 1000)
+    expect(useScheduleDiff).not.toHaveBeenCalledWith(42, true, 1050)
+    expect(screen.getByText('Só são mostradas as primeiras 1000 alterações.')).toBeInTheDocument()
   })
 
   it('marks a joint lesson in the proposal diff', () => {

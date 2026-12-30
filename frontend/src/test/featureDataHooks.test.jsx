@@ -314,7 +314,7 @@ describe('vertical feature data hooks', () => {
     const gcTimeFor = (key) => queryClient.getQueryCache().find({ queryKey: key, exact: true }).options.gcTime
     const expectations = [
       [['weekSchedule', 'org-a', null, 8, '2026-09-07'], 120_000],
-      [['schedule-diff', 'org-a', 11], 60_000],
+      [['schedule-diff', 'org-a', 11, undefined], 60_000],
       [['lesson-places', 'org-a', 11, '2026-09-14'], 60_000],
       [['lesson-edits', 'org-a', 'offers', 4, '2026-09-15', '08:30', '09:30'], 60_000],
       [['lesson-edits', 'org-a'], 60_000],
@@ -1100,6 +1100,43 @@ describe('vertical feature data hooks', () => {
       ['dashboard', 'org-a'],
       ['teacher-progress', 'org-a'],
     ]))
+  })
+
+  it('asks for a limited diff, keys it by limit, and keeps the previous rows while the next limit loads', async () => {
+    let resolveNext
+    const first = { physical: [{ lesson_id: 1 }], groups: [], total_changes: 55 }
+    const second = {
+      physical: [{ lesson_id: 1 }, { lesson_id: 2 }],
+      groups: [],
+      total_changes: 55,
+    }
+    apiClient.get
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveNext = resolve }))
+    const { queryClient, wrapper } = createHarness()
+    const read = renderHook(({ limit }) => useScheduleDiff(11, true, limit), {
+      wrapper,
+      initialProps: { limit: 50 },
+    })
+
+    await waitFor(() => expect(read.result.current.data).toEqual(first))
+    expect(apiClient.get).toHaveBeenLastCalledWith('/scheduler/drafts/11/diff', {
+      params: { limit: 50 },
+    })
+    expect(queryClient.getQueryCache().find({
+      queryKey: ['schedule-diff', 'org-a', 11, 50],
+    })).toBeDefined()
+
+    read.rerender({ limit: 100 })
+    await waitFor(() => expect(apiClient.get).toHaveBeenCalledTimes(2))
+    expect(apiClient.get).toHaveBeenLastCalledWith('/scheduler/drafts/11/diff', {
+      params: { limit: 100 },
+    })
+    expect(read.result.current.data).toEqual(first)
+    expect(read.result.current.isPlaceholderData).toBe(true)
+
+    await act(async () => { resolveNext(second) })
+    await waitFor(() => expect(read.result.current.data).toEqual(second))
   })
 
   it('defines scheduling keys, prerequisites, polling, and week params explicitly', async () => {
