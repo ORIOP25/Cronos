@@ -401,17 +401,15 @@ function changeSummary(diff) {
     .map(([key, label]) => `${label}: ${counts[key]}`)
 }
 
-const lessonName = (row) => [
-  row.class_name || `Turma ${row.class_id}`,
-  row.subject_name || `Disciplina ${row.subject_id}`,
-].join(' · ')
+const rowClassName = (row) => row.class_name || `Turma ${row.class_id}`
+const rowSubjectName = (row) => row.subject_name || `Disciplina ${row.subject_id}`
 
 /** Lesson rows of the diff; a group lesson is named by its group, not by class and subject. */
 const lessonChanges = (diff) => [
   ...(diff?.physical || []).map((row) => ({
     ...row,
     key: `physical-${row.lesson_id}-${row.change_type}`,
-    name: lessonName(row),
+    name: `${rowClassName(row)} · ${rowSubjectName(row)}`,
   })),
   ...(diff?.groups || []).map((row, index) => ({
     ...row,
@@ -493,8 +491,7 @@ const DIFF_MAX_ROWS = 1000
 // Only mounted while the panel is open, so closing it releases the diff query.
 function DraftDiff({ proposalId }) {
   const [visibleCount, setVisibleCount] = useState(DIFF_PAGE_SIZE)
-  const limit = Math.min(visibleCount, DIFF_MAX_ROWS)
-  const { data: diff, isLoading } = useScheduleDiff(proposalId, true, limit)
+  const { data: diff, isLoading } = useScheduleDiff(proposalId, true, visibleCount)
   const isFirstGeneration = diff?.is_first_generation === true
   const summaries = useMemo(() => changeSummary(diff), [diff])
   const rows = useMemo(() => lessonChanges(diff), [diff])
@@ -538,7 +535,7 @@ function DraftDiff({ proposalId }) {
             {(diff?.modular || []).slice(0, 20).map(row => (
               <div key={`modular-${row.lesson_id}`} className="small border-top pt-2">
                 <strong>Previsão modular</strong>
-                {' · '}{lessonName(row)}
+                {' · '}{rowClassName(row)} · {rowSubjectName(row)}
               </div>
             ))}
           </div>
