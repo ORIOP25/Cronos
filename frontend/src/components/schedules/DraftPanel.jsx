@@ -491,7 +491,7 @@ const DIFF_MAX_ROWS = 1000
 // Only mounted while the panel is open, so closing it releases the diff query.
 function DraftDiff({ proposalId }) {
   const [visibleCount, setVisibleCount] = useState(DIFF_PAGE_SIZE)
-  const { data: diff, isLoading } = useScheduleDiff(proposalId, true, visibleCount)
+  const { data: diff, isLoading, isError, refetch } = useScheduleDiff(proposalId, true, visibleCount)
   const isFirstGeneration = diff?.is_first_generation === true
   const summaries = useMemo(() => changeSummary(diff), [diff])
   const rows = useMemo(() => lessonChanges(diff), [diff])
@@ -499,6 +499,19 @@ function DraftDiff({ proposalId }) {
   const hasMore = totalChanges > visibleCount && visibleCount < DIFF_MAX_ROWS
   const atCap = totalChanges > DIFF_MAX_ROWS && visibleCount >= DIFF_MAX_ROWS
   const showMore = () => setVisibleCount(count => Math.min(count + DIFF_PAGE_SIZE, DIFF_MAX_ROWS))
+
+  if (isError) {
+    return (
+      <div className="mt-3">
+        <FeedbackBanner
+          tone="danger"
+          action={<CButton type="button" color="link" className="p-0" onClick={() => refetch()}>Tentar novamente</CButton>}
+        >
+          Não foi possível carregar as alterações.
+        </FeedbackBanner>
+      </div>
+    )
+  }
 
   return (
     <div className="mt-3">

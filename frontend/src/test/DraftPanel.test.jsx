@@ -248,6 +248,20 @@ describe('DraftPanel', () => {
     expect(screen.queryByRole('button', { name: 'Mostrar mais alterações' })).not.toBeInTheDocument()
   })
 
+  it('says that the changes failed to load and lets the user try again', () => {
+    const refetch = vi.fn()
+    useScheduleDiff.mockImplementation(() => ({
+      data: undefined, isLoading: false, isError: true, refetch,
+    }))
+
+    render(<DraftPanel draft={proposal} onApprove={vi.fn()} onReject={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ver alterações' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Não foi possível carregar as alterações.')
+    fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }))
+    expect(refetch).toHaveBeenCalledTimes(1)
+  })
+
   it('names the class and the subject of a changed lesson', () => {
     useScheduleDiff.mockImplementation(() => ({
       data: {
