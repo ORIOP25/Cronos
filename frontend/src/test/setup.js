@@ -24,32 +24,33 @@ afterEach(() => {
 
 if (typeof window !== 'undefined') {
   Object.defineProperty(window, 'scrollTo', { value: vi.fn(), writable: true, configurable: true })
-  if (typeof window.matchMedia !== 'function') {
-    Object.defineProperty(window, 'matchMedia', {
-      writable: true,
-      configurable: true,
-      value: (query) => {
-        const minWidth = /\(min-width:\s*(\d+)px\)/.exec(query)
-        const maxWidth = /\(max-width:\s*(\d+)px\)/.exec(query)
-        const width = window.innerWidth || 1024
-        const matches = minWidth
-          ? width >= Number(minWidth[1])
-          : maxWidth
-            ? width <= Number(maxWidth[1])
-            : false
-        return {
-          matches,
-          media: query,
-          onchange: null,
-          addEventListener: () => {},
-          removeEventListener: () => {},
-          addListener: () => {},
-          removeListener: () => {},
-          dispatchEvent: () => false,
-        }
-      },
-    })
-  }
+  // Tests set the width through innerWidth and copy the matchMedia result, and the pointer
+  // capture of jsdom rejects synthetic events. So these replace the versions of jsdom.
+  Element.prototype.setPointerCapture = () => {}
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    configurable: true,
+    value: (query) => {
+      const minWidth = /\(min-width:\s*(\d+)px\)/.exec(query)
+      const maxWidth = /\(max-width:\s*(\d+)px\)/.exec(query)
+      const width = window.innerWidth || 1024
+      const matches = minWidth
+        ? width >= Number(minWidth[1])
+        : maxWidth
+          ? width <= Number(maxWidth[1])
+          : false
+      return {
+        matches,
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      }
+    },
+  })
   afterEach(() => {
     toast.removeAll()
   })

@@ -42,7 +42,7 @@ test('compact imports and priorities fit mobile, tablet and desktop', async ({ p
     })
     expect(titleGap).toBeGreaterThanOrEqual(16)
     const actions = page.getByRole('group', { name: 'Ações das prioridades' })
-    await expect(actions).toHaveCSS('justify-content', 'flex-end')
+    await expect(actions).toHaveCSS('justify-content', /^(flex|flow)-end$/) // Chromium 161 renamed the computed value.
     await expect(page.locator('.priority-row details[open]')).toHaveCount(0)
     await page.locator('.priority-row summary').first().click()
     await expect(page.locator('.priority-row details[open]')).toHaveCount(1)
