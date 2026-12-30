@@ -14,7 +14,7 @@ Define as decisões de produto, o modelo de dados, as regras do motor de horári
 Depois da implementação, os guias da secção [Documentação a atualizar](#documentação-a-atualizar) descrevem o comportamento.
 Este documento fica como registo das decisões.
 
-**Nota (Fase 1, F1-D13 e F1-D22):** este documento mantém as decisões de outubro de 2026. Desde a Fase 1, cada módulo tem professor, horas e ordem próprios opcionais, e uma disciplina da turma pode ter vários professores. Num módulo conjunto, o professor e as horas continuam iguais em todas as turmas membro e a ordem relativa mantém-se. Ver [Professional Education](PROFESSIONAL_EDUCATION.md).
+**Nota (Fase 1, F1-D06–F1-D13; substitui D22 do motor):** este documento mantém as decisões de outubro de 2026. Desde a Fase 1, cada módulo tem professor, horas e ordem próprios opcionais, e uma disciplina da turma pode ter vários professores. Num módulo conjunto, o professor e as horas continuam iguais em todas as turmas membro e a ordem relativa mantém-se. Ver [Professional Education](PROFESSIONAL_EDUCATION.md).
 
 ## Intended Reader
 

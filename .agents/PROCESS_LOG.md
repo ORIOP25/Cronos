@@ -30,6 +30,7 @@ As decisões estão na [especificação do processo](../documentation/00_getting
 | 28 dez 2026 | Melhorias de baixo custo em backend, frontend e higiene | 2 | Não medidos | Não medidos | 1 | Não medidos antes da entrega | Nenhum até à entrega |
 | 29 dez 2026 | Limpeza de avisos Sonar e leitura única do estado do scheduler | 2 | Não medidos | Não medidos | 1 | Não medidos antes da entrega | Nenhum até à entrega |
 | 29 dez 2026 | Fase 6 inteira: Func. 0 a 6 (PRs #414–#421) e fecho Func. 8 | 13 | Não medidos (DeepSeek em 3/4/5a/6a/6b/6c) | ~1 dia (em 2 filas paralelas) | 1–2 por parte | ~12–15 por PR | `school_acceptance_phase6.py` comparava `lesson_id` entre versões; `export_service` relia semanas e cargos (otimizado para 4,36 s) |
+| 30 dez 2026 | Fecho do programa: 6 ensaios HO-03, ano completo/PDFs locais, revisão de riscos e alinhamento global dos guias | 2 lotes DeepSeek + aceitação local | Não medidos (DeepSeek em 2 lotes de docs) | ~1 h 15 | 1 | Só job `frontend` (`agent-rules.test.mjs`) | Nenhum; 4 pequenos textos antigos da interface anotados para decisão do dono antes de mexer no ecrã |
 
 Os tokens vão num intervalo porque a E3 e a E4 acabaram na mesma conversa e ao mesmo tempo. O valor mais alto inclui esse trabalho.
 

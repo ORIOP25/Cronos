@@ -332,6 +332,46 @@ Depois da fase 6, numa conversa nova:
 3. Rever as notas de passagem e fechar ou registar cada risco aberto.
 4. Rever os textos, o glossário e os guias como um todo.
 
+### Nota final de fecho (30 dez. 2026)
+
+**Estado do programa:** **fechado** em `main` a partir do commit `935ac108` (Fases 0 a 6 entregues em produção, última migração `0032_eschooling_option`). Ficam em aberto apenas:
+
+- **Funcionalidade 7 da Fase 6 (`A01`):** geração do ficheiro `.xlsx` oficial de importação de aulas no eSchooling e ensaio real de importação pela escola, bloqueados até chegar o modelo oficial do eSchooling.
+- **Perguntas `A03` e `A04`:** regra "uma disciplina por dia" (`F4-D44`) e eventuais regras informais adicionais, ainda sem resposta da escola.
+
+#### 1. Ensaios mínimos de HO-03 (corridos localmente a 30 dez. 2026)
+
+Todos os 6 ensaios passaram localmente com os dados reais da escola piloto, numa base descartável, sem nenhum defeito do Cronos:
+
+| Ensaio | Resultado | Prova medida |
+| :--- | :--- | :--- |
+| 1. Importação e reconciliação | **Passou** | 92 professores (65 ativos), 36 turmas, 1 476 módulos (166 a zero), 6 pares conjuntos (47 grupos), 29 877 h de professor, 32 592 h de turma, 0 diferenças de carga, 8 326 h dadas até 7 dez. 2026 (0 acima do previsto). 2.ª importação com 0 alterações; linhas permutadas preservam identidades; duplicado recusado com folha e célula; contagem automática de 4 semanas: 19 h dadas e 1 h de dívida. |
+| 2. Calendário, regras e edição | **Passou** | Criar aula em semana de FCT recusado (`409 OUT_OF_CALENDAR`) e 0 aulas na FCT após geração. Regra expirada marcada como `ENDED` sem efeito; regra ativa numa semana passa de 18 para 0 aulas na janela e mantém 41 aulas na semana seguinte. Âncora quinzenal invariante entre janeiro, março e junho. Comparação de arranques A/B fora do âmbito (decisão do responsável). |
+| 3. Motor e diagnóstico | **Passou** | Excesso de procura num professor produz `PARTIAL` com causa explícita e 0 aulas entregues a professor de outro módulo; `Adicionais` usado só quando `Aulas` não chega (0 em branco); semana parcial com disciplina tecnológica preserva balanço com diagnóstico; sala obrigatória bloqueada recusa colocação ilegal; sala temática cheia escolhe alternativa admissível com 0 violações. |
+| 4. Cadeias e funções objetivo | **Passou** | Troca em cadeia entre turmas/semanas devolve `COMPLETE` com 0 violações; passagem de salas reduz mudanças evitáveis (2 → 0) mantendo horários, turmas e docentes; cancelamento real de geração via API (`CANCELLED`) preserva a versão `ACTIVE` anterior intacta (21 139 aulas). Botões manuais separados fora do âmbito (`G10`). |
+| 5. Horizonte e saídas | **Passou** *(ficheiro CDV pendente de `A01`)* | Consulta em julho com 370 aulas visíveis à direção; publicação de 4 semanas em 0,118 s corta visibilidade pública após a data (35 slots dentro, 0 fora); regeneração sobre 4 semanas publicadas com 0 diferenças na BD e 0 alterações não explicadas (354,9 s, pico 616,8 MiB). PDFs de 4 semanas reais em 4,322 s no total (turmas 2,008 s / 94 págs., professores 2,314 s / 136 págs., +41,9 MiB; ZIP com 104 PDFs em 4,246 s). Verificação eSchooling em 1,09 s (3 947 linhas, 24 itens manuais separados) e marcação de passagem confirmada; ficheiro `.xlsx` oficial (`file_available=false`) aguarda `A01`. |
+| 6. Autonomia | **Passou** | Ciclo completo executado via serviços/endpoints da aplicação (importações, validação, criação de regras e FCT, geração, aprovação, cancelamento, publicação, preparação eSchooling e PDFs). Falha e recuperação provadas: DSD e ficheiro de disponibilidades corrompidos recusados sem alterar os 92 professores nem as 69 propostas válidas. Importação de sumários rejeitada por decisão do responsável (15 dez. 2026); contagem automática e recuperação de faltas provadas no Ensaio 1. |
+
+#### 2. Ano completo para comparação com a escola piloto
+
+Gerado localmente no mesmo horizonte das fases 4 a 6 (arranque 4 jan. 2027, fim preferencial 2 jul., fim obrigatório 30 jul., corte de horas dadas a 7 dez. 2026):
+
+- **Ronda 1 (até 2 jul.):** `PARTIAL` em 508,7 s, 0 violações.
+- **Ronda 2 (ano completo até 30 jul., todas as turmas com falta autorizadas):** `PARTIAL` em 315,5 s, **21 139 h** de turma colocadas, **2 913 h** por colocar sem duplicar conjuntas (1 733 h módulos sem professor ativo, 610 h falta de tempo de professor, 410 h falta de horas em comum, 113 h limite de horas da turma, 25 h forma de blocos, 20 h dia curto, 2 h regra da escola), **168 h** de aulas de grupo e **0 violações** (`F3-I01`–`F3-I06` e verificador independente da Fase 4).
+- O resumo comparativo e os PDFs (4 semanas iniciais e ano inteiro em blocos de 12 semanas) foram guardados apenas localmente, fora do repositório, para comparação com a ferramenta da escola.
+
+#### 3. Revisão dos riscos abertos das Fases 1 a 6
+
+- **Resolvidos ao longo do programa:** geração em escala real (`pilot-real`, Fase 1 → resolvida na Fase 2); aulas de módulos com professor inativo (Fase 2 → deixam de ser planeadas desde a Fase 3 `W01`, com causa `MODULE_WITHOUT_ACTIVE_TEACHER`); almoço por edifício (Fase 3 → turnos de almoço por edifício na Fase 4); furos abertos por troca de dia (Fase 4 → minimizados e listados em `SWAP_GAP` na Fase 5 `#399`); restos da Fase 5 (criar aula só onde dá, nome do fundador no bootstrap, ordem determinística das reservas → resolvidos na Fase 6 `#414–#416`).
+- **Mitigado:** reclassificação inicial de tipos de sala importados (Fase 2) facilitada pela fusão de tipos de sala em `/room-types` (Fase 3).
+- **`--ignore-vuln CVE-2026-137940` na CI:** verificado no PyPI a 30 dez. 2026 — a versão mais recente publicada do `Pillow` continua a ser `13.0.0` (a correção só sai em `13.1.0`). O ignore temporário em `.github/workflows/ci.yml` mantém-se até sair `Pillow 13.1.0`.
+- **Riscos técnicos menores que ficam registados (sem bloquearem produção):** os limites já documentados nas notas de passagem das fases 1 a 6 (semana partida entre janelas no modelo exato de cargos; restos inferiores a 1 bloco nos cargos não protegidos; remoção de reunião não repõe aulas retiradas; horas de grupo fora do teto diário da turma — 0 ocorrências no ano real; grupo sem fim continua até ao fim do ano; unidade conjunta vs. própria na concentração e em dívidas com durações diferentes; impasse raro entre `configure_school_year` e edição à mão simultâneos; mudança de ano civil de `start_date` sobre eventos antigos; aulas substituídas futuras não contam na verificação de furos da geração; substituição sem sala no eSchooling sem campo de código).
+
+#### 4. Revisão global de textos, glossário e guias
+
+- **Glossário e guias (`02`, `03`, `04`, `05`, `06`, `09`):** revistos como um todo e alinhados com o código final em `main` (27 ficheiros atualizados para remover referências antigas a `constraint`/marcas antigas/D10/D11/D22 e completar rotas, códigos de erro, remoção de edifícios, tarefas Beat e privacidade). `GLOSSARY.md` conferido sem contradições.
+- **Auditoria aos textos da interface (só de leitura, sem alterar ecrãs):** o vocabulário está coerente em quase toda a aplicação; foram anotados 4 pequenos textos antigos em `DraftPanel.jsx` e `lessonEditLabels.js` ("blocos a evitar", "Hora a evitar pelo professor" e uso de "furo" em vez de "tempo livre") para decisão do responsável antes de qualquer alteração visual.
+
 ## Source Map
 
 - Motor: `backend/app/scheduler/`
