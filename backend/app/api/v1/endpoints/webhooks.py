@@ -5,7 +5,7 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from svix.webhooks import Webhook, WebhookVerificationError
+from standardwebhooks import Webhook, WebhookVerificationError
 
 from app import models
 from app.api.deps import get_db
@@ -47,6 +47,7 @@ async def handle_clerk_webhook(
                 "webhook-timestamp": svix_timestamp,
                 "webhook-signature": svix_signature,
             },
+            json_parse=False,
         )
     except (WebhookVerificationError, ValueError) as exc:
         raise HTTPException(status_code=401, detail="Invalid webhook signature") from exc

@@ -10,8 +10,10 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import cast, func, select, type_coerce
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
 from app import models
 from app.scheduler.domain.diagnostics import DiagnosisCode
@@ -413,6 +415,7 @@ async def scheduler_status(db: AsyncSession, organization_id: int, *, now_utc: d
     active_job = eligibility.pop("active_job")
     proposal = await db.scalar(
         select(SchedulerProposalV1)
+        .options(defer(SchedulerProposalV1.diff_json, raiseload=True))
         .where(
             SchedulerProposalV1.organization_id == organization_id,
             SchedulerProposalV1.school_year_id == year.id,
@@ -468,9 +471,14 @@ async def get_job(db: AsyncSession, organization_id: int, job_id: int) -> dict |
     if job is None:
         return None
     summary = await _job_summary(db, job)
-    proposal = await db.scalar(
-        select(SchedulerProposalV1).where(SchedulerProposalV1.job_id == job.id)
-    )
+    proposal = (
+        await db.execute(
+            select(SchedulerProposalV1.id, SchedulerProposalV1.metrics_json).where(
+                SchedulerProposalV1.job_id == job.id,
+                SchedulerProposalV1.organization_id == organization_id,
+            )
+        )
+    ).first()
     summary["proposal_id"] = proposal.id if proposal is not None else None
     summary["summary"] = dict(proposal.metrics_json) if proposal is not None else None
     summary["diagnostics"] = await _job_diagnostics(db, organization_id, job.diagnostics_json)
@@ -626,6 +634,7 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
         return None
     proposal = await db.scalar(
         select(SchedulerProposalV1)
+        .options(defer(SchedulerProposalV1.diff_json, raiseload=True))
         .where(
             SchedulerProposalV1.organization_id == organization_id,
             SchedulerProposalV1.school_year_id == year.id,
@@ -645,67 +654,127 @@ async def current_proposal(db: AsyncSession, organization_id: int) -> dict | Non
     )
     job = await db.scalar(select(SchedulerJobV1).where(SchedulerJobV1.id == proposal.job_id))
     summary["strategy"] = job.strategy if job is not None else None
-    diff_json = proposal.diff_json or {}
-    published_changes = diff_json.get("published_changes") or []
+    published_changes, deferred_published_debt = (
+        await db.execute(
+            select(
+                SchedulerProposalV1.diff_json["published_changes"],
+                SchedulerProposalV1.diff_json["deferred_published_debt"],
+            ).where(
+                SchedulerProposalV1.id == proposal.id,
+                SchedulerProposalV1.organization_id == organization_id,
+            )
+        )
+    ).one()
+    published_changes = published_changes or []
     if published_changes:
         group_ids = {
             row["group_id"] for row in published_changes if row.get("group_id") is not None
         }
-        group_names: dict[int, str] = {}
-        if group_ids:
-            group = models.StudentGroup
-            group_names = dict(
-                (
-                    await db.execute(
-                        select(group.id, group.name).where(
-                            group.organization_id == organization_id,
-                            group.id.in_(group_ids),
-                        )
-                    )
-                ).all()
-            )
+        group_names = await _names_by_id(db, organization_id, models.StudentGroup, group_ids)
         summary["published_changes"] = await _enrich_published_changes(
             db, organization_id, published_changes, group_names
         )
     else:
         summary["published_changes"] = []
-    summary["deferred_published_debt"] = list(diff_json.get("deferred_published_debt") or [])
+    summary["deferred_published_debt"] = list(deferred_published_debt or [])
     return summary
 
 
-async def proposal_diff(db: AsyncSession, organization_id: int, proposal_id: int) -> dict | None:
-    proposal = await db.scalar(
-        select(SchedulerProposalV1).where(
-            SchedulerProposalV1.id == proposal_id,
-            SchedulerProposalV1.organization_id == organization_id,
+MAX_DIFF_ROWS = 1000
+
+
+def _limited_diff_query(limit: int):
+    """The stored diff with each long list cut in the database: a full year takes 12 MB."""
+    stored = func.coalesce(SchedulerProposalV1.diff_json, cast({}, JSONB))
+    path_vars = func.jsonb_build_object("last", limit - 1)
+
+    def sliced(key: str):
+        path = cast(f"$.{key}[0 to $last]", JSONPATH)
+        return type_coerce(
+            func.jsonb_path_query_array(stored, path, path_vars),
+            JSONB,
         )
+
+    total_changes = func.jsonb_array_length(
+        func.coalesce(SchedulerProposalV1.diff_json["physical"], cast([], JSONB))
+    ) + func.jsonb_array_length(
+        func.coalesce(SchedulerProposalV1.diff_json["groups"], cast([], JSONB))
     )
-    if proposal is None:
+    return select(
+        (stored - "physical" - "groups" - "modular").label("rest"),
+        sliced("physical").label("physical"),
+        sliced("groups").label("groups"),
+        sliced("modular").label("modular"),
+        total_changes.label("total_changes"),
+    )
+
+
+async def proposal_diff(
+    db: AsyncSession,
+    organization_id: int,
+    proposal_id: int,
+    *,
+    limit: int = MAX_DIFF_ROWS,
+) -> dict | None:
+    row = (
+        await db.execute(
+            _limited_diff_query(limit).where(
+                SchedulerProposalV1.id == proposal_id,
+                SchedulerProposalV1.organization_id == organization_id,
+            )
+        )
+    ).first()
+    if row is None:
         return None
-    diff = dict(proposal.diff_json or {})
-    # A diff stored before student groups has neither key.
-    groups = diff.get("groups", [])
+    diff = {
+        **row.rest,
+        "physical": row.physical,
+        "groups": row.groups,
+        "modular": row.modular,
+        "total_changes": row.total_changes,
+    }
+    groups = diff["groups"]
     published_changes = diff.get("published_changes", [])
     group_ids = {row["group_id"] for row in groups if row.get("group_id") is not None} | {
         row["group_id"] for row in published_changes if row.get("group_id") is not None
     }
-    names: dict[int, str] = {}
-    if group_ids:
-        group = models.StudentGroup
-        rows = await db.execute(
-            select(group.id, group.name).where(
-                group.organization_id == organization_id,
-                group.id.in_(group_ids),
-            )
-        )
-        names = dict(rows.all())
+    names = await _names_by_id(db, organization_id, models.StudentGroup, group_ids)
     diff["groups"] = [{**row, "group_name": names.get(row["group_id"])} for row in groups]
+    lessons = [*diff["physical"], *diff["modular"]]
+    class_names = await _names_by_id(
+        db, organization_id, models.Class, {row["class_id"] for row in lessons}
+    )
+    subject_names = await _names_by_id(
+        db, organization_id, models.Subject, {row["subject_id"] for row in lessons}
+    )
+    for key in ("physical", "modular"):
+        diff[key] = [
+            {
+                **row,
+                "class_name": class_names.get(row["class_id"]),
+                "subject_name": subject_names.get(row["subject_id"]),
+            }
+            for row in diff[key]
+        ]
     if published_changes:
         diff["published_changes"] = await _enrich_published_changes(
             db, organization_id, published_changes, names
         )
     diff["counts"] = {"group_changes": 0, **diff.get("counts", {})}
     return diff
+
+
+async def _names_by_id(
+    db: AsyncSession, organization_id: int, model, ids: set[int]
+) -> dict[int, str]:
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(model.id, model.name).where(
+            model.organization_id == organization_id, model.id.in_(ids)
+        )
+    )
+    return dict(rows.all())
 
 
 async def _enrich_published_changes(
@@ -735,42 +804,9 @@ async def _enrich_published_changes(
         if isinstance(view, dict) and view.get("teacher_id") is not None
     }
 
-    class_names: dict[int, str] = {}
-    if class_ids:
-        class_names = dict(
-            (
-                await db.execute(
-                    select(models.Class.id, models.Class.name).where(
-                        models.Class.organization_id == organization_id,
-                        models.Class.id.in_(class_ids),
-                    )
-                )
-            ).all()
-        )
-    subject_names: dict[int, str] = {}
-    if subject_ids:
-        subject_names = dict(
-            (
-                await db.execute(
-                    select(models.Subject.id, models.Subject.name).where(
-                        models.Subject.organization_id == organization_id,
-                        models.Subject.id.in_(subject_ids),
-                    )
-                )
-            ).all()
-        )
-    room_names: dict[int, str] = {}
-    if room_ids:
-        room_names = dict(
-            (
-                await db.execute(
-                    select(models.Room.id, models.Room.name).where(
-                        models.Room.organization_id == organization_id,
-                        models.Room.id.in_(room_ids),
-                    )
-                )
-            ).all()
-        )
+    class_names = await _names_by_id(db, organization_id, models.Class, class_ids)
+    subject_names = await _names_by_id(db, organization_id, models.Subject, subject_ids)
+    room_names = await _names_by_id(db, organization_id, models.Room, room_ids)
     teacher_names: dict[int, str] = {}
     if teacher_ids:
         teacher_names = dict(

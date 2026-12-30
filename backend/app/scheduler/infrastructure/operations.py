@@ -141,6 +141,38 @@ def local_times(lesson: SchedulerLessonV1, zone: ZoneInfo) -> tuple[time, time]:
     return time(start.hour, start.minute), time(end.hour, end.minute)
 
 
+@steady
+async def _class_building_ids(db: AsyncSession, organization_id: int) -> dict[int, int | None]:
+    rows = await db.execute(
+        select(models.Class.id, models.Class.building_id).where(
+            models.Class.organization_id == organization_id
+        )
+    )
+    return {row.id: row.building_id for row in rows}
+
+
+@steady
+async def _class_building_days(
+    db: AsyncSession, organization_id: int
+) -> tuple[models.ClassBuildingDay, ...]:
+    rows = await db.scalars(
+        select(models.ClassBuildingDay)
+        .where(models.ClassBuildingDay.organization_id == organization_id)
+        .order_by(models.ClassBuildingDay.id)
+    )
+    return tuple(rows.all())
+
+
+@steady
+async def _building_has_own_grid(db: AsyncSession, organization_id: int) -> dict[int, bool]:
+    rows = await db.execute(
+        select(models.SchoolBuilding.id, models.SchoolBuilding.has_own_grid).where(
+            models.SchoolBuilding.organization_id == organization_id
+        )
+    )
+    return {row.id: row.has_own_grid for row in rows}
+
+
 async def class_grid_building_id(
     db: AsyncSession, organization_id: int, class_id: int, on_date: date
 ) -> int | None:
@@ -149,39 +181,23 @@ async def class_grid_building_id(
     A class building day active on the date overrides the class's own building; an
     exterior venue without its own grid uses the class's building grid instead.
     """
-    class_building_id = await db.scalar(
-        select(models.Class.building_id).where(
-            models.Class.organization_id == organization_id,
-            models.Class.id == class_id,
-        )
-    )
+    class_building_id = (await _class_building_ids(db, organization_id)).get(class_id)
     if class_building_id is None:
         return None
-    override = await db.scalar(
-        select(models.ClassBuildingDay.building_id)
-        .where(
-            models.ClassBuildingDay.organization_id == organization_id,
-            models.ClassBuildingDay.class_id == class_id,
-            models.ClassBuildingDay.weekday == on_date.weekday(),
-            or_(
-                models.ClassBuildingDay.valid_from.is_(None),
-                models.ClassBuildingDay.valid_from <= on_date,
-            ),
-            or_(
-                models.ClassBuildingDay.valid_until.is_(None),
-                models.ClassBuildingDay.valid_until >= on_date,
-            ),
-        )
-        .order_by(models.ClassBuildingDay.id)
-        .limit(1)
+    weekday = on_date.weekday()
+    override = next(
+        (
+            row.building_id
+            for row in await _class_building_days(db, organization_id)
+            if row.class_id == class_id
+            and row.weekday == weekday
+            and (row.valid_from is None or row.valid_from <= on_date)
+            and (row.valid_until is None or row.valid_until >= on_date)
+        ),
+        None,
     )
     building_id = override or class_building_id
-    has_own_grid = await db.scalar(
-        select(models.SchoolBuilding.has_own_grid).where(
-            models.SchoolBuilding.organization_id == organization_id,
-            models.SchoolBuilding.id == building_id,
-        )
-    )
+    has_own_grid = (await _building_has_own_grid(db, organization_id)).get(building_id)
     if has_own_grid is False:
         return class_building_id
     return building_id

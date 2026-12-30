@@ -60,6 +60,12 @@ const CACHE_CONTROL = {
   hashedAsset: 'public, max-age=31536000, immutable',
 }
 
+// The application calls both on every start. Without this, the browser opens the
+// connections only after it has downloaded and run the JavaScript.
+const APPLICATION_PRECONNECT = ['https://api.cronos.pt', 'https://clerk.cronos.pt']
+  .map((origin) => `<${origin}>; rel=preconnect; crossorigin`)
+  .join(', ')
+
 export function normalizePathname(pathname) {
   return pathname.length > 1 ? pathname.replace(/\/$/, '') : pathname
 }
@@ -148,10 +154,11 @@ function mergeVary(existingValue, requiredValue) {
   return values.join(', ')
 }
 
-export function withWorkerHeaders(response, { contentType, status, vary, cacheControl, robots } = {}, method = 'GET') {
+export function withWorkerHeaders(response, { contentType, status, vary, cacheControl, robots, link } = {}, method = 'GET') {
   const headers = new Headers(response.headers)
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value)
   if (robots) headers.set('X-Robots-Tag', robots)
+  if (link) headers.set('Link', link)
   if (contentType) headers.set('Content-Type', contentType)
   if (vary) headers.set('Vary', mergeVary(headers.get('Vary'), vary))
   if (cacheControl) headers.set('Cache-Control', cacheControl)
@@ -225,6 +232,7 @@ async function handleRequest(request, env) {
       contentType: 'text/html; charset=utf-8',
       cacheControl: CACHE_CONTROL.noStore,
       robots: PUBLIC_TIMETABLE_ROUTE_PATTERN.test(pathname) ? 'noindex, nofollow' : undefined,
+      link: APPLICATION_PRECONNECT,
     }, method)
   }
 

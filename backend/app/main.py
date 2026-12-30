@@ -213,6 +213,9 @@ app.add_middleware(
         "X-Export-SHA256",
         "X-Export-Unpublished-Warning",
     ],
+    # The site and the API have different origins, so the browser asks before each new
+    # address. Two hours is the longest that Chrome keeps the answer (default: 10 minutes).
+    max_age=7200,
 )
 
 

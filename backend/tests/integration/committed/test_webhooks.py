@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from svix.webhooks import Webhook
+from standardwebhooks import Webhook
 
 _WEBHOOK_SECRET = "whsec_dGVzdF9zZWNyZXRfa2V5MTIz"
 _TS = 1713158400000

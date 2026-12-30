@@ -3,6 +3,9 @@
 An absence of a whole week repeats the same calculation for each lesson. The school-year
 lock is held while the lessons are judged, and the calculation writes only logs,
 substitutions and debt, so the rest gives the same answer every time.
+
+The ``GET`` routes that repeat a calculation for each lesson or date open the block too.
+A block must never write the configuration that a ``steady`` function reads.
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Hashable, Mapping, Set
@@ -17,7 +20,13 @@ _KEY = "steady_reads"
 
 @asynccontextmanager
 async def steady_reads(db: AsyncSession) -> AsyncIterator[None]:
-    """Inside the block, a ``steady`` function runs once for each set of arguments."""
+    """Inside the block, a ``steady`` function runs once for each set of arguments.
+
+    A nested block keeps the answers already read by the outer block.
+    """
+    if db.info.get(_KEY) is not None:
+        yield
+        return
     db.info[_KEY] = {}
     try:
         yield

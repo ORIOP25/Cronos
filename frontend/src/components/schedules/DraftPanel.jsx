@@ -401,12 +401,15 @@ function changeSummary(diff) {
     .map(([key, label]) => `${label}: ${counts[key]}`)
 }
 
+const rowClassName = (row) => row.class_name || `Turma ${row.class_id}`
+const rowSubjectName = (row) => row.subject_name || `Disciplina ${row.subject_id}`
+
 /** Lesson rows of the diff; a group lesson is named by its group, not by class and subject. */
 const lessonChanges = (diff) => [
   ...(diff?.physical || []).map((row) => ({
     ...row,
     key: `physical-${row.lesson_id}-${row.change_type}`,
-    name: `Turma ${row.class_id} · Disciplina ${row.subject_id}`,
+    name: `${rowClassName(row)} · ${rowSubjectName(row)}`,
   })),
   ...(diff?.groups || []).map((row, index) => ({
     ...row,
@@ -482,13 +485,33 @@ function shortfallText({ sentence, missing_minutes: minutes }) {
   return `${sentence}${stop} ${minutes === 60 ? 'Falta' : 'Faltam'} ${exceptionHours(minutes)}.`
 }
 
+const DIFF_PAGE_SIZE = 50
+const DIFF_MAX_ROWS = 1000
+
 // Only mounted while the panel is open, so closing it releases the diff query.
 function DraftDiff({ proposalId }) {
-  const { data: diff, isLoading } = useScheduleDiff(proposalId, true)
+  const [visibleCount, setVisibleCount] = useState(DIFF_PAGE_SIZE)
+  const { data: diff, isLoading, isError, refetch } = useScheduleDiff(proposalId, true, visibleCount)
   const isFirstGeneration = diff?.is_first_generation === true
   const summaries = useMemo(() => changeSummary(diff), [diff])
   const rows = useMemo(() => lessonChanges(diff), [diff])
-  const changesMore = useShowMore(rows.length)
+  const totalChanges = diff?.total_changes ?? 0
+  const hasMore = totalChanges > visibleCount && visibleCount < DIFF_MAX_ROWS
+  const atCap = totalChanges > DIFF_MAX_ROWS && visibleCount >= DIFF_MAX_ROWS
+  const showMore = () => setVisibleCount(count => Math.min(count + DIFF_PAGE_SIZE, DIFF_MAX_ROWS))
+
+  if (isError) {
+    return (
+      <div className="mt-3">
+        <FeedbackBanner
+          tone="danger"
+          action={<CButton type="button" color="link" className="p-0" onClick={() => refetch()}>Tentar novamente</CButton>}
+        >
+          Não foi possível carregar as alterações.
+        </FeedbackBanner>
+      </div>
+    )
+  }
 
   return (
     <div className="mt-3">
@@ -510,12 +533,12 @@ function DraftDiff({ proposalId }) {
             )}
           </div>
           <div className="d-flex flex-column gap-2">
-            {rows.slice(0, changesMore.visibleCount).map(row => (
+            {rows.slice(0, visibleCount).map(row => (
               <div key={row.key} className="small border-top pt-2">
                 <strong>{CHANGE_LABELS[row.change_type] || 'Alteração'}</strong>
                 {' · '}{row.name}
                 {row.before?.date && row.after?.date && row.before.date !== row.after.date
-                  ? <span className="text-muted"> · {row.before.date} → {row.after.date}</span>
+                  ? <span className="text-muted"> · {formatDate(row.before.date)} → {formatDate(row.after.date)}</span>
                   : null}
                 {Array.isArray(row.joint_class_ids) && row.joint_class_ids.length > 0 && (
                   <CBadge color="info" className="ms-1">Conjunta</CBadge>
@@ -525,11 +548,11 @@ function DraftDiff({ proposalId }) {
             {(diff?.modular || []).slice(0, 20).map(row => (
               <div key={`modular-${row.lesson_id}`} className="small border-top pt-2">
                 <strong>Previsão modular</strong>
-                {' · '}Turma {row.class_id} · Disciplina {row.subject_id}
+                {' · '}{rowClassName(row)} · {rowSubjectName(row)}
               </div>
             ))}
           </div>
-          {changesMore.hasMore && (
+          {hasMore && (
             <CButton
               type="button"
               color="secondary"
@@ -537,10 +560,15 @@ function DraftDiff({ proposalId }) {
               size="sm"
               className="mt-3"
               aria-label="Mostrar mais alterações"
-              onClick={changesMore.showMore}
+              onClick={showMore}
             >
               Mostrar mais
             </CButton>
+          )}
+          {atCap && (
+            <div className="small text-muted mt-3">
+              Só são mostradas as primeiras 1000 alterações.
+            </div>
           )}
         </>
       )}
@@ -827,7 +855,7 @@ const DraftPanel = ({
             {showDiff ? 'Ocultar alterações' : 'Ver alterações'}
           </CButton>
 
-          {showDiff && <DraftDiff proposalId={proposalId} />}
+          {showDiff && <DraftDiff key={proposalId} proposalId={proposalId} />}
         </div>
 
         <div className="d-flex gap-2 ms-auto">

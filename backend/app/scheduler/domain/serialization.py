@@ -54,6 +54,10 @@ class SchedulerSerializationError(ValueError):
     pass
 
 
+# Values that JSON keeps as they are. Subclasses, such as enums, take the full path.
+_PLAIN_TYPES = frozenset({str, int, bool, type(None)})
+
+
 def canonical_json_value(value: Any) -> Any:
     """Normalize a value into plain JSON types with a deterministic ordering."""
     if value is None or isinstance(value, (str, int, bool)):
@@ -70,11 +74,13 @@ def canonical_json_value(value: Any) -> Any:
         return value.isoformat()
     if isinstance(value, Mapping):
         return {
-            str(key): canonical_json_value(item)
+            str(key): item if type(item) in _PLAIN_TYPES else canonical_json_value(item)
             for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
         }
     if isinstance(value, (list, tuple)):
-        return [canonical_json_value(item) for item in value]
+        return [
+            item if type(item) in _PLAIN_TYPES else canonical_json_value(item) for item in value
+        ]
     if isinstance(value, (set, frozenset)):
         return sorted((canonical_json_value(item) for item in value), key=canonical_json)
     raise SchedulerSerializationError(

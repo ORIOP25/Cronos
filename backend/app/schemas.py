@@ -3402,6 +3402,8 @@ class SchedulerV1PhysicalChangeRead(BaseModel):
     lesson_id: int
     class_id: int
     subject_id: int
+    class_name: str | None = None
+    subject_name: str | None = None
     before: dict | None = None
     after: dict | None = None
 
@@ -3410,6 +3412,8 @@ class SchedulerV1ModularChangeRead(BaseModel):
     lesson_id: int
     class_id: int
     subject_id: int
+    class_name: str | None = None
+    subject_name: str | None = None
     before: list[dict] = Field(default_factory=list)
     after: list[dict] = Field(default_factory=list)
 
@@ -3461,6 +3465,7 @@ class SchedulerV1ProposalDiffRead(BaseModel):
     counts: dict = Field(default_factory=dict)
     published_changes: list[SchedulerV1PublishedChangeRead] = Field(default_factory=list)
     deferred_published_debt: list[SchedulerV1DeferredDebtRead] = Field(default_factory=list)
+    total_changes: int = 0
 
 
 class SchedulerV1StatusRead(BaseModel):

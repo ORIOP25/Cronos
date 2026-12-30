@@ -290,6 +290,15 @@ test('rewrites every application route family to the application shell', async (
   }
 })
 
+test('tells the browser to connect early to the API and the sign-in service', async () => {
+  const { response } = await request('/dashboard')
+  assert.equal(
+    response.headers.get('Link'),
+    '<https://api.cronos.pt>; rel=preconnect; crossorigin, <https://clerk.cronos.pt>; rel=preconnect; crossorigin',
+  )
+  assert.equal((await request('/sobre')).response.headers.get('Link'), null)
+})
+
 test('returns negotiated 404 bodies for unknown paths', async () => {
   const html = await request('/missing-page')
   assert.equal(html.response.status, 404)

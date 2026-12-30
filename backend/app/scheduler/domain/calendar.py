@@ -70,14 +70,10 @@ class Period:
 
 def _unambiguous_utc(day: date, local_time: time, zone: ZoneInfo) -> datetime:
     local = datetime.combine(day, local_time)
-    candidates = set()
-    for fold in (0, 1):
-        instant = local.replace(tzinfo=zone, fold=fold).astimezone(UTC)
-        if instant.astimezone(zone).replace(tzinfo=None) == local:
-            candidates.add(instant)
-    if len(candidates) != 1:
+    offset = local.replace(tzinfo=zone, fold=0).utcoffset()
+    if offset != local.replace(tzinfo=zone, fold=1).utcoffset():
         raise ValueError("Local time is ambiguous or does not exist in the school timezone.")
-    return candidates.pop()
+    return (local - offset).replace(tzinfo=UTC)
 
 
 def normalize_period(

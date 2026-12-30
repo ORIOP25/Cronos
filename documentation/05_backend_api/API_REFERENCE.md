@@ -297,6 +297,7 @@ A preview omits operational substitution blocks and works before any version is 
 `GET /scheduler/drafts/{proposal_id}/diff` lists the changes of student group lessons in `groups`, and their number in `counts.group_changes`.
 Each row has `change_type` (`ADDED`, `REMOVED`, `MOVED`, or `ROOM_CHANGED`), `group_id`, `group_name`, and `before` and `after` (`date`, `start`, `end`, `room_id`, or `null`).
 Past and protected lessons are not listed. A change of teacher alone is not listed.
+`physical`, `groups` and `modular` bring at most `limit` rows each (1 to 1000, default 1000); `total_changes` counts all the physical and group rows.
 There is no separate proposal-lesson listing route.
 The API has no observability summary routes, no `POST /api/v1/occurrences/` create route, and no `GET /api/v1/scheduler/drafts/{id}/lessons` route.
 

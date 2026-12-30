@@ -908,10 +908,13 @@ async def teachers_role_week(
     week_meetings = await _week_meetings(db, organization_id, week_start)
     if max_date is not None:
         week_meetings = [item for item in week_meetings if item[0].date <= max_date]
-    lessons = (
-        week_slots
-        if week_slots is not None
-        else (
+    lessons = week_slots or []
+    # Lessons only decide where an unprotected role finds a free block.
+    needs_free_blocks = any(
+        not role.protected for roles in roles_by_teacher.values() for role in roles
+    )
+    if week_slots is None and needs_free_blocks:
+        lessons = (
             await operations.week_schedule(
                 db,
                 organization_id,
@@ -921,7 +924,6 @@ async def teachers_role_week(
             )
             or []
         )
-    )
     if max_date is not None:
         lessons = [
             lesson

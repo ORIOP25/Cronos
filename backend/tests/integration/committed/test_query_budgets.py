@@ -10,6 +10,7 @@ from app import models, schemas
 from app.core.exceptions import AppError
 from app.scheduler.domain.availability_marks import LESSONS_SCORE, ROLES_SCORE
 from app.scheduler.domain.demand import ExecutionEntry, ModuleCredit
+from app.scheduler.infrastructure import occurrences as occurrences_v1
 from app.scheduler.infrastructure.curriculum import sync_curricular_projection
 from app.scheduler.infrastructure.models import (
     CurricularAssignment,
@@ -22,6 +23,7 @@ from app.scheduler.infrastructure.progress import (
     load_execution_entries_by_assignment,
     record_execution,
 )
+from app.scheduler.infrastructure.steady_reads import steady, steady_reads
 from app.services import (
     bulk_import_service,
     class_service,
@@ -39,6 +41,7 @@ from tests._support.db_fixtures import (
     create_teacher_profile,
     get_school_room_type_id,
 )
+from tests._support.occurrences_v1 import _occurrence, _school
 from tests._support.scheduler_v1 import (
     add_class_sharing_subject,
     add_lesson,
@@ -87,6 +90,28 @@ def _teacher(db, organization: models.Organization) -> models.Teacher:
     db.add(teacher)
     db.flush()
     return teacher
+
+
+async def test_steady_reads_inner_block_keeps_outer_answers():
+    calls: list[int] = []
+
+    @steady
+    async def read_value(db):
+        calls.append(1)
+        return {"value": len(calls)}
+
+    db = SimpleNamespace(info={})
+    async with steady_reads(db):
+        first = await read_value(db)
+        async with steady_reads(db):
+            inner = await read_value(db)
+        after = await read_value(db)
+
+    assert len(calls) == 1
+    assert first == inner == after == {"value": 1}
+    assert "steady_reads" not in db.info
+    assert await read_value(db) == {"value": 2}
+    assert len(calls) == 2
 
 
 def test_dashboard_uses_at_most_four_statements(sync_db):
@@ -1866,6 +1891,47 @@ async def _seed_role_week_rows(
     await db_session.flush()
 
 
+async def test_role_week_reads_lessons_only_when_a_role_needs_a_free_block(db_session):
+    seed = await seed_v1_assignment(
+        db_session, clerk_user_id="roles_lazy_admin", clerk_org_id="roles_lazy_org"
+    )
+    organization_id = seed.organization.id
+    teacher_id = seed.assignment.teacher_id
+    await add_version(db_session, seed, status="ACTIVE")
+
+    async def reads_lessons() -> bool:
+        with _statement_counter(db_session) as statements:
+            await role_service.teachers_role_week(
+                db_session, organization_id, week_start=date(2026, 9, 21), teacher_ids=[teacher_id]
+            )
+        return any("FROM scheduler_lesson_v1" in statement for statement in statements)
+
+    assert not await reads_lessons()
+
+    role_type = models.SchoolRoleType(
+        organization_id=organization_id,
+        name="Coordenador",
+        code="COORD",
+        is_system=False,
+        sort_order=1,
+        is_archived=False,
+    )
+    db_session.add(role_type)
+    await db_session.flush()
+    db_session.add(
+        models.TeacherRole(
+            organization_id=organization_id,
+            teacher_id=teacher_id,
+            role_type_id=role_type.id,
+            annual_minutes=2400,
+            protected=False,
+            source="manual",
+        )
+    )
+    await db_session.flush()
+    assert await reads_lessons()
+
+
 async def test_teachers_role_week_statement_count_does_not_grow_with_teachers(db_session):
     """F6-R35/W12: os cargos de todos os professores gastam o mesmo com 2 e com 65."""
     seed = await seed_v1_assignment(
@@ -2030,4 +2096,46 @@ async def test_teachers_role_week_statement_count_does_not_grow_with_teachers(db
     assert missing.value.code == "resource_not_found"
     assert missing.value.detail == (
         f"Teacher 999999 was not found in organization {organization_id}."
+    )
+
+
+async def test_list_occurrences_statement_count_does_not_grow_with_occurrences(db_session):
+    """GET /occurrences/ inside steady_reads spends the same with 2 and with 6 occurrences."""
+    seed = await _school(db_session, suffix="_list_budget")
+    version = await add_version(db_session, seed, status="ACTIVE")
+    organization_id = seed.organization.id
+    first_day = date(2026, 9, 21)
+
+    async def add_occurrence(index: int) -> None:
+        day = first_day + timedelta(days=index)
+        start, end = _lisbon_interval(day, 9)
+        lesson = await add_lesson(
+            db_session,
+            seed,
+            version,
+            stable_key=f"occurrence-budget-{index}",
+            school_date=day,
+            start=start,
+            end=end,
+        )
+        await _occurrence(db_session, seed, lesson)
+
+    async def count_statements() -> tuple[int, dict]:
+        async with steady_reads(db_session):
+            with _statement_counter(db_session) as statements:
+                page = await occurrences_v1.list_occurrences(db_session, organization_id)
+        return len(statements), page
+
+    for index in range(2):
+        await add_occurrence(index)
+    two_count, two_page = await count_statements()
+    assert two_page["total"] == 2
+
+    for index in range(2, 6):
+        await add_occurrence(index)
+    six_count, six_page = await count_statements()
+    assert six_page["total"] == 6
+
+    assert six_count == two_count, (
+        f"2 ocorrências: {two_count} consultas; 6 ocorrências: {six_count} consultas"
     )
