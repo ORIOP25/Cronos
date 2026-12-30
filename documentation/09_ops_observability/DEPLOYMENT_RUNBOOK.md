@@ -197,12 +197,13 @@ On 15 December 2026 the `api` and `worker` settings moved to the Railway service
 - Railway finds `backend/Dockerfile` through the root directory `/backend`. No builder or Dockerfile path is set.
 - Without a start command, a service runs the image default, which is the API. A `worker` without its start command would run a second API and no solver.
 - Without the `api` pre-deploy command, a deploy does not apply migrations.
+- The three services have the watch pattern `/backend/**`, set on 30 December 2026. Railway reads it from the repository root, not from the root directory. The `Deploy check` uses the same folder to decide if the API revision must change.
 - The `production` environment can hold staged changes. Do not run `railway environment edit`, which would apply them. Use a `serviceInstanceUpdate` mutation for one service.
 
 Compare the live settings with the files. This query is read-only and returns no variables:
 
 ```bash
-railway api 'query { environment(id: "<environment-id>") { serviceInstances { edges { node { serviceName railwayConfigFile rootDirectory startCommand preDeployCommand healthcheckPath healthcheckTimeout restartPolicyType restartPolicyMaxRetries } } } } }'
+railway api 'query { environment(id: "<environment-id>") { serviceInstances { edges { node { serviceName railwayConfigFile rootDirectory watchPatterns startCommand preDeployCommand healthcheckPath healthcheckTimeout restartPolicyType restartPolicyMaxRetries } } } } }'
 ```
 
 `railway status` prints the environment ID.

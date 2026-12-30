@@ -226,10 +226,11 @@ It passes when all of these are true:
 - `https://cronos.pt/revision.json` reports the expected commit.
 - `https://api.cronos.pt/health/ready` reports `ok`, with PostgreSQL and Redis connected.
 - The API reports the expected commit, when the commit changed `backend/`.
-- `/` and `/login` answer with the application shell.
+- `/` and `/login` answer with the application shell, and its scripts exist.
 - In Chromium, `/` shows its heading and `/login` shows the Clerk email and password fields, with no JavaScript error and no failed `cronos.pt` resource.
 
-Railway redeploys the API on every merge, including frontend-only and documentation merges.
+Railway redeploys the backend services only when the commit changes `backend/`.
+The check needs two good looks in a row, 20 seconds apart, because Cloudflare can still answer with the previous build.
 A failure prints each unmet condition as a workflow error.
 
 ## References
