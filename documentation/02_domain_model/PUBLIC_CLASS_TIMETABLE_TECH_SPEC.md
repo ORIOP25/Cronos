@@ -3,11 +3,12 @@
 ## Purpose
 
 Os alunos consultam o horário da sua turma num link público da escola, sem conta e sem login.
-O link mostra sempre o horário aprovado. Quando a direção aprova um horário novo, o link mostra-o logo.
+O link mostra sempre o horário aprovado. Quando a direção aprova um horário novo, o link mostra-o logo, salvo os dias por publicar quando **Publicar por períodos** está ligado (D06).
 
 **Estado:** pronto para implementação. **Base:** `main` em `0c1b29a3`, Alembic `0009_lesson_approval`.
 **Origem:** decisões fechadas com o responsável de produto em 2 de novembro de 2026.
 A execução vive no [WBS](PUBLIC_CLASS_TIMETABLE_WBS.md).
+**Nota (Fase 6):** com **Publicar por períodos** ligado, o resumo público inclui `publish_by_periods_enabled` e `published_until`. A semana só devolve dias até `published_until` e a página mostra *"Publicado até \<data\>"*. Uma aula de grupo é mostrada como **Aula de grupo** (`group_lesson: true`).
 
 ## Intended Reader
 
@@ -133,31 +134,35 @@ Sem autenticação. Router próprio com o prefixo `/public/timetables`.
 
 | Rota | Resposta |
 | :--- | :--- |
-| `GET /api/v1/public/timetables/{token}` | `{school_name, start_date, end_date, has_schedule, classes: [{id, name}], timeslots: [{day_of_week, start_time, end_time}]}` |
-| `GET /api/v1/public/timetables/{token}/week?class_id=&week_start=` | `[{date, day_of_week, start_time, end_time, subject_id, subject_name, room_name, status}]` |
+| `GET /api/v1/public/timetables/{token}` | `{school_name, start_date, end_date, has_schedule, classes: [{id, name}], timeslots: [{day_of_week, start_time, end_time}], publish_by_periods_enabled, published_until}` |
+| `GET /api/v1/public/timetables/{token}/week?class_id=&week_start=` | `[{date, day_of_week, start_time, end_time, subject_id, subject_name, room_name, status}]`; numa aula de grupo, `subject_id` é `null`, `subject_name` é `"Aula de grupo"` e acresce `group_lesson: true` |
 
 - `start_date` e `end_date` vêm do `SchedulerSchoolYear` ativo. Sem ano ativo, `has_schedule` é falso e as datas são `null`.
 - `has_schedule` é verdadeiro quando o ano ativo tem uma versão `ACTIVE`.
 - `classes` são as turmas com `is_archived = false`, ordenadas por nome.
-- `timeslots` são as linhas de `timeslot` da escola. A grelha usa-as como `baseTimeslots`, por isso um dia sem aulas continua a aparecer.
+- `timeslots` são os blocos distintos das grelhas dos edifícios com grelha própria, ordenados por dia e hora (F3-R26). A grelha usa-os como `baseTimeslots`, por isso um dia sem aulas continua a aparecer.
 - `status` vale `SCHEDULED` ou `CANCELLED`. `room_name` pode ser `null` num bloco de substituição sem sala.
+- Com **Publicar por períodos** ligado, `published_until` é o último dia publicado e a semana exclui os dias posteriores. Sem dia publicado, a semana devolve `[]`.
 
 ### Fluxo de um pedido público
 
 1. O endpoint chama `resolve_public_timetable_organization(token)`. `NULL` devolve `404 public_timetable_unavailable`.
 2. O serviço chama `set_async_tenant_context` com esse `organization_id`. Daqui em diante a RLS limita tudo a essa escola.
 3. A semana chama `operations.week_schedule(..., class_id=..., teacher_id=None, proposal_id=None)`. `None` (sem versão ativa) passa a `[]`.
-4. `public_timetable.public_week_slots(slots)` constrói dicionários novos só com os campos permitidos e calcula `status`.
+4. O serviço corta os dias depois de `published_until` quando **Publicar por períodos** está ligado.
+5. `public_timetable.public_week_slots(slots)` constrói dicionários novos só com os campos permitidos e calcula `status`.
 
 ### Regra de estado (D07, D08)
 
 | Origem em `week_schedule` | `status` | Disciplina mostrada |
 | :--- | :--- | :--- |
 | `block_source == "operational"` (substituto planeado ou concluído) | `SCHEDULED` | A do substituto |
+| `block_source == "group"` (aula de grupo) | `SCHEDULED` | "Aula de grupo" |
 | Aula planeada com `occurrence_status` `GAP` ou `SUBSTITUTED` (sem bloco ativo) | `CANCELLED` | A original |
 | Qualquer outra aula planeada: sem registo, pendente, `GIVEN`, `REVOKED`, submetida ou rejeitada | `SCHEDULED` | A original |
 
 Uma aula planeada com `SUBSTITUTED` só chega à projeção quando o bloco do substituto não está ativo, por exemplo uma turma ausente numa substituição conjunta.
+As aulas de grupo não têm disciplina: a projeção devolve `subject_id: null`, `subject_name: "Aula de grupo"` e `group_lesson: true`.
 
 ### Interface
 
@@ -165,6 +170,7 @@ Uma aula planeada com `SUBSTITUTED` só chega à projeção quando o bloco do su
   "Gerar novo link" abre o `ConfirmationModal`: "O link atual deixa de funcionar. Quem o tiver guardado precisa do novo link."
 - **/horario/{token}:** título com o nome da escola, um `<select>` nativo de turmas, o `WeekNavigator` limitado ao ano letivo e a `WeekGrid` sem ações.
   A célula mostra a disciplina e a sala. `CANCELLED` mostra a etiqueta "Sem aula" com o estilo de falta já existente.
+  Com **Publicar por períodos** ligado, a página mostra *"Publicado até \<data\>"* e esconde os dias seguintes.
   A página renderiza `<meta name="robots" content="noindex, nofollow">`; o React 19 coloca-o no `<head>`.
 - **Telemóvel (largura < 768 px):** uma fila de botões de dia (Seg a Sex) acima da grelha. A página passa à `WeekGrid` só as aulas e as linhas do dia escolhido.
 
@@ -183,7 +189,7 @@ Uma aula planeada com `SUBSTITUTED` só chega à projeção quando o bloco do su
 ### Invariantes
 
 - **I01** A resposta pública só contém as chaves listadas no contrato. A projeção constrói dicionários novos; nunca copia nem filtra o dicionário de `week_schedule`.
-- **I02** Nenhuma resposta pública contém o nome, o id ou a abreviatura de um professor, nem o módulo, o sumário, as notas, o motivo da falta ou o estado do registo.
+- **I02** Nenhuma resposta pública contém o nome, o id ou a abreviatura de um professor, nem o módulo, o grupo de alunos, o sumário, as notas, o motivo da falta ou o estado do registo.
 - **I03** Toda a leitura pública acontece depois de `set_async_tenant_context` com a escola do token. Nenhuma consulta pública corre sem contexto.
 - **I04** Um token desconhecido, um link desligado, um token antigo e uma escola desativada dão a mesma resposta: `404`, código `public_timetable_unavailable`, a mesma mensagem.
 - **I05** Ligar, desligar e gerar um link novo não criam `SchedulerStateVersionEvent` e não deixam desatualizada uma proposta pendente.
@@ -218,7 +224,7 @@ Uma aula planeada com `SUBSTITUTED` só chega à projeção quando o bloco do su
 | ID | Perigo | Cenário (teste que falha primeiro) | Resultado exato esperado | Ficheiro de teste |
 | :--- | :--- | :--- | :--- | :--- |
 | R01 | Isolamento | Token da escola A com o `class_id` de uma turma da escola B | `404 public_class_not_found`; nenhuma aula da escola B na resposta | `backend/tests/integration/committed/test_public_timetable_api.py` |
-| R02 | Privacidade | Semana com aula, substituição e falta | Cada item tem exatamente as 8 chaves do contrato; o corpo JSON não contém o nome de nenhum professor | `backend/tests/unit/test_public_timetable_projection.py` e `test_public_timetable_api.py` |
+| R02 | Privacidade | Semana com aula, substituição e falta | Cada item tem exatamente as 8 chaves do contrato (mais `group_lesson: true` numa aula de grupo); o corpo JSON não contém o nome de nenhum professor | `backend/tests/unit/test_public_timetable_projection.py` e `test_public_timetable_api.py` |
 | R03 | Estado vazio | Escola com `enabled = false` e token definido | Os dois endpoints públicos devolvem `404 public_timetable_unavailable`, com o mesmo corpo de um token inventado | `test_public_timetable_api.py` |
 | R04 | Reversão | Gerar um novo link | O token antigo devolve `404`; o novo devolve `200`; os dois têm 22 caracteres e são diferentes | `backend/tests/integration/committed/test_public_timetable_settings_api.py` |
 | R05 | Reversão | Ligar, desligar e voltar a ligar | O token depois de voltar a ligar é igual ao primeiro | `test_public_timetable_settings_api.py` |

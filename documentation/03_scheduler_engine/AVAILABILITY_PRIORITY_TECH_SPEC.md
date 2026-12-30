@@ -10,6 +10,8 @@ O gerador passa também a respeitar os blocos Evitar e Preferencial, e avisa ant
 **Origem:** item 7 dos pedidos da escola piloto (reunião de 13 de outubro de 2026). Decisões fechadas com o responsável de produto em 17 de outubro de 2026.
 A execução vive no [WBS](AVAILABILITY_PRIORITY_WBS.md).
 
+**Nota (Fase 3):** este documento é o registo histórico das decisões de outubro de 2026. Desde a Fase 3 (`0017_availability_marks`), onde diz *Preferencial* leia **Aulas**, *Evitar* leia **Adicionais** ou **Cargos** (bloco macio) e *Impossível* leia bloco **em branco**. O comportamento atual está no [Scheduler Engine](README.md) e no [Scheduler V1 Tech Spec](SCHEDULER_V1_TECH_SPEC_V2.md). Ver [Marcas de disponibilidade](../02_domain_model/SCHOOL_CONFIGURATION.md#marcas-de-disponibilidade).
+
 ## Intended Reader
 
 Agentes que implementam e o responsável de produto.

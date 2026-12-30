@@ -70,6 +70,8 @@ Persisted job evidence supports tenant-scoped operational review without logging
 Jobs move from `QUEUED` through `RUNNING` and `VALIDATING` to `SUCCEEDED`, `CANCELLED`, `STALE`, `INFEASIBLE`, `INCONCLUSIVE` or `FAILED`. `QUEUED` age alone is an operational signal,
 not proof that a job was lost: recovery never fails a queued job without
 broker or worker evidence. The `scheduler.v1.supervise` task (every 60 seconds) closes a `RUNNING` or `VALIDATING` job whose heartbeat is older than `SCHEDULER_V1_ABANDONED_SECONDS` (default 120). A persisted cancellation request produces `CANCELLED`; otherwise the result is `FAILED` with result code `WORKER_STALLED`. The supervisor wakes the executor when work is queued and nothing runs.
+The embedded Beat publishes four periodic tasks: `members.run_scheduled_reconciliation` hourly, `scheduler.v1.settle_planned_credit` hourly on the `scheduler-supervisor` queue, `privacy.run_maintenance` daily, and `scheduler.v1.supervise` every 60 seconds. The scheduler worker imports the member and privacy task modules; the supervisor imports the recovery and planned-credit tasks.
+`scheduler.v1.settle_planned_credit` counts past published lessons and substitute blocks automatically while Sumários is off. It settles each school in isolation and writes warnings on failure; see [Lesson approval and progress](../04_operational_features/LESSON_APPROVAL_AND_PROGRESS.md).
 Provider and webhook states remain queryable through their persisted status fields.
 
 ## Failure Modes and Recovery

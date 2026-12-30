@@ -14,6 +14,8 @@ Define as decisões de produto, o modelo de dados, as regras do motor de horári
 Depois da implementação, os guias da secção [Documentação a atualizar](#documentação-a-atualizar) descrevem o comportamento.
 Este documento fica como registo das decisões.
 
+**Nota (Fase 1, F1-D06–F1-D13; substitui D22 do motor):** este documento mantém as decisões de outubro de 2026. Desde a Fase 1, cada módulo tem professor, horas e ordem próprios opcionais, e uma disciplina da turma pode ter vários professores. Num módulo conjunto, o professor e as horas continuam iguais em todas as turmas membro e a ordem relativa mantém-se. Ver [Professional Education](PROFESSIONAL_EDUCATION.md).
+
 ## Intended Reader
 
 Este documento destina-se a engenheiros backend, frontend e do motor de horários, e a revisores.
@@ -79,7 +81,7 @@ O responsável de produto aprovou estas decisões em 14 de outubro de 2026.
 | J03 | Uma junção pode ter qualquer número de turmas, de qualquer curso e de qualquer ano. | A escola decide. A aplicação não limita. |
 | J04 | Uma turma está, no máximo, numa junção por disciplina. | As aulas conjuntas têm sempre todas as turmas da junção. Não há subgrupos. |
 | J05 | Os módulos conjuntos têm de estar marcados em todas as turmas da junção. | Ao criar, a aplicação marca os módulos comuns a todas. O diretor pode desmarcar. |
-| J06 | Cada módulo conjunto tem o mesmo professor e as mesmas horas em todas as turmas da junção. | Módulos diferentes da junção podem ter professores diferentes. Os módulos separados seguem o professor da turma. Os módulos conjuntos seguem também a mesma ordem relativa em todas as turmas. Quem tenta juntar turmas com professor, horas ou ordem diferentes num módulo conjunto, ou dar a uma só turma da junção outra ordem própria, recebe `joint_module_values_differ`. |
+| J06 | Cada módulo conjunto tem o mesmo professor e as mesmas horas em todas as turmas da junção. | Módulos diferentes da junção podem ter professores diferentes. Os módulos separados seguem o professor do módulo (o próprio ou, quando vazio, o da ligação turma–disciplina). Os módulos conjuntos seguem também a mesma ordem relativa em todas as turmas. Quem tenta juntar turmas com professor, horas ou ordem diferentes num módulo conjunto, ou dar a uma só turma da junção outra ordem própria, recebe `joint_module_values_differ`. |
 | J07 | Sequência estrita por horas em cada turma. | Uma turma nunca recebe minutos de um módulo antes de acabar os anteriores. A exceção é a reposição de ausências (J12). |
 | J08 | As turmas esperam umas pelas outras. | A parte conjunta só começa quando todas as turmas acabarem os módulos separados anteriores. |
 | J09 | Uma aula nunca mistura parte conjunta e parte separada. | Se a parte conjunta não encher a última aula, sobram minutos nessa aula. |
@@ -301,6 +303,7 @@ O frontend usa estas listas para calcular os módulos comuns e os módulos bloqu
 | :--- | :--- |
 | `GET /api/v1/classes/{class_id}/subjects` | Cada disciplina inclui `joint_group: JointLessonGroupRead \| null`. |
 | `PATCH /api/v1/classes/{class_id}/subjects/{subject_id}` com `teacher_id` | Numa junção, muda o professor em todas as ligações membro, na mesma transação. |
+| `PATCH /api/v1/classes/{class_id}/subjects/{subject_id}` com `modules` | Numa junção, o professor e as horas de um módulo conjunto mudam em todas as ligações membro; a ordem própria fica na turma editada e tem de manter a ordem relativa. Valores diferentes dão `joint_module_values_differ`. |
 | `PATCH /api/v1/classes/{class_id}/subjects/{subject_id}` com `module_ids` | Recusa retirar um módulo conjunto: `409 JOINT_MODULE_LOCKED` (J20). |
 | `DELETE /api/v1/classes/{class_id}/subjects/{subject_id}` | Recusa uma ligação membro: `409 resource_in_use`. |
 | Arquivar uma turma | Recusa uma turma membro: `409 resource_in_use`. |

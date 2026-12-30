@@ -14,7 +14,8 @@ Read [Professional Education](../02_domain_model/PROFESSIONAL_EDUCATION.md) and 
 
 ## What the System Does
 
-Teachers and administrators record execution status, summary text, and notes.
+While **Sumários no Cronos** is on, teachers and administrators record execution status, summary text, and notes.
+With the switch off, nobody records "Aula dada" (`409 lesson_logs_disabled`); absences and their decisions still work.
 The API stores one lesson log for the block target and updates progress evidence through services.
 
 ## Why the Behavior Exists
@@ -50,7 +51,7 @@ The lesson route accepts `absent_class_ids` (default empty) for a joint lesson a
 
 - A v1 lesson log (`scheduler_lesson_log_v1`) is `SUBMITTED`, `REJECTED`, `COMPLETED`, `OCCURRENCE`, or `REVOKED`. A lesson without a log row reads as `PENDING`.
 - An operational-block log (`lesson_log`) can store `PENDING`, `SUBMITTED`, `REJECTED`, `COMPLETED`, or `OCCURRENCE`.
-- A teacher's `COMPLETED` request is stored as `SUBMITTED` and credits nothing until an administrator approves it. See [Lesson Approval and Progress](LESSON_APPROVAL_AND_PROGRESS.md).
+- With **Aprovação de aulas** on, a teacher's `COMPLETED` request is stored as `SUBMITTED` and credits nothing until an administrator approves it. With approval off, it counts at once as `COMPLETED`. With **Sumários no Cronos** off, nobody records "Aula dada". See [Lesson Approval and Progress](LESSON_APPROVAL_AND_PROGRESS.md).
 - Summary text has a maximum length of 2,000 characters.
 - Notes have a maximum length of 1,000 characters.
 - Teachers can edit only blocks assigned to their linked profile.
@@ -71,7 +72,8 @@ The lesson route accepts `absent_class_ids` (default empty) for a joint lesson a
 
 ## States and Transitions
 
-`PENDING` -> `COMPLETED` or `OCCURRENCE`.
+The log states and transitions are owned by [Lesson Approval and Progress](LESSON_APPROVAL_AND_PROGRESS.md#states-and-transitions).
+Without approval, a teacher's "Aula dada" goes straight to `COMPLETED`.
 An occurrence log creates or reuses an active occurrence.
 A completed log credits the executed block through the progress service.
 Completing a `V1` operational block credits the substitute curricular assignment once.

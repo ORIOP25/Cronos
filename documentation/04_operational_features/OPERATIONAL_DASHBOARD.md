@@ -21,11 +21,11 @@ Both responses use the active school year and the active (published) v1 schedule
    Each task shows the age of its oldest item and opens the filtered page.
    A list of facts, such as the share of this week's lessons with a log, appears below the tasks.
    With no pending task, the panel shows only the heading "Sem tarefas pendentes", in green.
-2. **Esta semana**: four indicators for the current week so far, each with a line of the last 12 weeks.
+2. **Esta semana**: four indicators for the current week so far, each with a line of the last 12 weeks; with **Sumários no Cronos** off, only the two absence indicators appear.
 3. **Horas em dívida ao longo do ano**: a line of the open debt at the end of each school week.
    The administrator can filter it by course or class. "Ver detalhes" opens the debt tab with the same class.
 4. **Progresso curricular**: class progress with a vertical mark where the class should be today.
-5. **Rankings**: classes with the most hours behind the lessons planned up to today, classes with the most debt, teachers with the most absence time, and teachers with the most missing lesson logs.
+5. **Rankings**: classes with the most hours behind the lessons planned up to today, classes with the most debt, teachers with the most absence time, and teachers with the most missing lesson logs (hidden when **Sumários no Cronos** is off).
 6. **Disponibilidade**: the teacher availability heatmap.
 7. **A escola em números**: resource counts, and a warning when classes have no lessons this week.
 
@@ -40,9 +40,11 @@ The dashboard does not show schedule conflicts. The generator does not produce t
 | Aulas dadas | Lessons that ended this week with a `COMPLETED` log or a `SUBSTITUTED` decision, divided by all lessons that ended this week. |
 | Faltas de professores | Physical minutes of lessons with an `OCCURRENCE` log, in any decision state. A joint lesson counts once for its teacher. |
 | Faltas cobertas por substituição | Minutes with a `SUBSTITUTED` decision, divided by the absence minutes of the same period. |
-| Sumários em falta | Lessons that ended without a log, or whose occurrence was revoked. |
+| Sumários em falta | Lessons that ended without a log, with a `REJECTED` log, or with a `REVOKED` log. |
 | Debt at a week end | For each debt claim: created minutes, plus revisions, minus settlements, dated up to that week end. A claim never goes below zero. |
 | Expected progress | Credit minutes of the class's lessons up to today in the active version, divided by the class's required minutes. |
+
+When **Sumários no Cronos** is off, the dashboard hides **Aulas dadas**, **Sumários em falta** and the missing-logs ranking. The weekly missing-log count is returned as zero.
 
 Debt movements use these dates in the school timezone:
 the origin date for the created minutes, the record date for a revision, and the record date of the settling execution for a settlement.

@@ -14,6 +14,8 @@ O código, os testes, as migrações e a configuração são a fonte de verdade;
 
 Depois da implementação, os guias da secção [Documentação a atualizar](#documentação-a-atualizar) descrevem o comportamento.
 
+**Nota (Fase 3):** este documento é o registo histórico das decisões de outubro de 2026. Desde a Fase 3 (`0017_availability_marks`), as marcas de uma turma são **Aulas**, **Adicionais** e em branco (sem **Cargos**). Em branco é indisponibilidade obrigatória, **Adicionais** é bloco macio e **Aulas** não pesa. Os nomes antigos (`Preferencial`, `Neutro`, `Evitar`, `Impossível`) são recusados com erro. Ver [School Configuration](SCHOOL_CONFIGURATION.md#marcas-de-disponibilidade).
+
 ## Estado de implementação e rastreabilidade
 
 O responsável de produto pediu um único ramo e worktree novos para esta funcionalidade.

@@ -38,6 +38,14 @@ Apply these rules to each resource:
    with a group is never deleted: the member or teacher profile is kept
    (archived), like a teacher with history.
 
+8. Block removal of a building that has classes, rooms, class building days,
+   grid versions, or future published lessons, active operational blocks, or
+   future lesson occurrences. Return HTTP 409 with `resource_in_use` and the
+   reasons in `context.reasons` (`classes`, `rooms`, `class_building_days`,
+   `grid_versions`, `future_lessons`). Removing the only building of the school
+   returns HTTP 409 with `building_last`. Otherwise delete the building
+   physically with `remove_effect` `hard_delete` (F3-D07).
+
 ## HTTP contract
 
 The DELETE routes keep HTTP 200 and the `message` field. They add the
