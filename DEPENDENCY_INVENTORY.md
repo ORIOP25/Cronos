@@ -62,7 +62,7 @@ The committed lockfiles are the complete transitive dependency inventories. The 
 
 ### Runtime (`backend/requirements.in`)
 
-`alembic==1.20.0`, `asyncpg==0.32.0`, `celery==5.6.3`, `clerk-backend-api==7.0.0`, `defusedxml==0.7.1`, `email-validator==2.3.0`, `fastapi==0.143.0`, `holidays==0.106`, `httpx==0.28.1`, `limits==5.8.0`, `openpyxl==3.1.5`, `ortools==9.15.6755`, `psycopg2-binary==2.9.13`, `pydantic==2.13.5`, `pydantic-settings==2.15.0`, `redis==8.1.0`, `slowapi==0.1.10`, `sqlalchemy==2.0.52`, `starlette==1.6.0`, `structlog==26.1.0`, `svix==2.8.0`, `uvicorn==0.54.0`.
+`alembic==1.20.0`, `asyncpg==0.32.0`, `celery==5.6.3`, `clerk-backend-api==7.0.0`, `defusedxml==0.7.1`, `email-validator==2.3.0`, `fastapi==0.143.0`, `holidays==0.106`, `httpx==0.28.1`, `limits==5.8.0`, `openpyxl==3.1.5`, `ortools==9.15.6755`, `psycopg2-binary==2.9.13`, `pydantic==2.13.5`, `pydantic-settings==2.15.0`, `redis==8.1.0`, `slowapi==0.1.10`, `sqlalchemy==2.0.52`, `standardwebhooks==1.1.0`, `starlette==1.6.0`, `structlog==26.1.0`, `uvicorn==0.54.0`.
 
 Every package the code imports is declared here, including `sqlalchemy`, `pydantic`, `starlette` and `limits`, which also arrive through `alembic`, `fastapi` and `slowapi`.
 

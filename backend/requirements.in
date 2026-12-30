@@ -17,7 +17,7 @@ redis==8.1.0
 reportlab==5.2.0
 slowapi==0.1.10
 sqlalchemy==2.0.52
+standardwebhooks==1.1.0
 starlette==1.6.0
 structlog==26.1.0
-svix==2.8.0
 uvicorn==0.54.0
