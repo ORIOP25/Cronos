@@ -8,7 +8,7 @@ from alembic.config import Config
 from sqlalchemy import text
 
 from alembic import command
-from tests._support.db_fixtures import runtime_sync_test_engine
+from tests._support.db_fixtures import runtime_sync_test_engine, sync_test_engine
 
 pytestmark = pytest.mark.postgresql
 
@@ -54,6 +54,15 @@ def test_head_exposes_only_the_canonical_bootstrap_function(clean_database):
         assert old_function == 0
         assert canonical_function == 1
         assert marker
+
+
+def test_migrations_connect_with_a_url_that_names_no_driver(clean_database):
+    """Production has `postgresql://`, for which SQLAlchemy 2.1 picks a driver we do not install."""
+    config = _alembic_config()
+    url = sync_test_engine.url.set(drivername="postgresql")
+    config.set_main_option("sqlalchemy.url", url.render_as_string(hide_password=False))
+
+    command.current(config)
 
 
 def test_baseline_owns_bootstrap_membership_audit():

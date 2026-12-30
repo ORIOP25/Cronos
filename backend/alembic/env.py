@@ -12,7 +12,9 @@ config = context.config
 configured_url = config.get_main_option(DATABASE_URL_KEY) or settings.MIGRATION_DATABASE_URL
 if configured_url is None:
     raise RuntimeError("MIGRATION_DATABASE_URL is required for Alembic")
-config.set_main_option(DATABASE_URL_KEY, str(configured_url))
+# A URL without a driver would take the default of SQLAlchemy, which is not installed.
+migration_url = str(configured_url).replace("postgresql://", "postgresql+psycopg2://", 1)
+config.set_main_option(DATABASE_URL_KEY, migration_url)
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)

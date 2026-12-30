@@ -3,7 +3,7 @@ name: cronos-test
 x-test-backend-environment: &test-backend-environment
   ENVIRONMENT: local
   DATABASE_URL: postgresql+asyncpg://cronos_app:${CRONOS_APP_PASSWORD}@db:5432/cronos_test_db
-  MIGRATION_DATABASE_URL: postgresql+psycopg2://cronos_migrator:${CRONOS_MIGRATOR_PASSWORD}@db:5432/cronos_test_db
+  MIGRATION_DATABASE_URL: postgresql://cronos_migrator:${CRONOS_MIGRATOR_PASSWORD}@db:5432/cronos_test_db
   REDIS_URL: redis://redis:6379/0
   CELERY_BROKER_URL: redis://redis:6379/0
   RATELIMIT_ENABLED: "true"
