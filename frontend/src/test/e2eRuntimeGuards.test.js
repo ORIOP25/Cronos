@@ -65,10 +65,13 @@ describe('E2E runtime guard classifiers', () => {
     }, { baseUrl })).toContain('Network request failed')
   })
 
-  it('ignores a Clerk session token request only when a navigation cancelled it', () => {
+  it.each([
+    ['session token', '/v1/client/sessions/sess_1/tokens?__clerk_api_version=2026-11-18'],
+    ['environment', '/v1/environment?_method=PATCH'],
+  ])('ignores a Clerk %s request only when a navigation cancelled it', (_label, path) => {
     const failure = {
       method: 'POST',
-      url: 'https://welcomed-cat-83.clerk.accounts.dev/v1/client/sessions/sess_1/tokens?__clerk_api_version=2026-11-18',
+      url: `https://welcomed-cat-83.clerk.accounts.dev${path}`,
       errorText: 'net::ERR_ABORTED',
     }
     expect(getRequestFailureError({ ...failure, cancelledByNavigation: true }, { baseUrl })).toBeNull()
