@@ -75,11 +75,19 @@ export function attachRuntimeGuards(page) {
       throw new Error(error)
     }
   })
+  // A navigation cancels a request that starts before it, or while it waits for its answer.
   let navigations = 0
+  let navigating = false
   const navigationsAtStart = new WeakMap()
   page.on('request', (request) => {
-    if (request.isNavigationRequest()) navigations += 1
-    navigationsAtStart.set(request, navigations)
+    if (request.isNavigationRequest()) {
+      navigations += 1
+      navigating = true
+    }
+    navigationsAtStart.set(request, navigating ? navigations - 1 : navigations)
+  })
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) navigating = false
   })
   page.on('requestfailed', (request) => {
     const error = getRequestFailureError({
