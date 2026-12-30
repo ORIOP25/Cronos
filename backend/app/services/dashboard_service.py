@@ -196,7 +196,7 @@ def _get_insights(
     today = now.astimezone(tz).date()
     first_week, last_week = week_start(start_date), week_start(today)
 
-    lessons = _lesson_facts(db, organization_id, version_id)
+    lessons = _lesson_facts(db, organization_id, version_id, now, today)
     absence, missing = teacher_totals(lessons, now)
     if not logs_enabled:
         missing.clear()  # nobody records lessons, so none is missing a record
@@ -239,7 +239,13 @@ def _get_insights(
     )
 
 
-def _lesson_facts(db: Session, organization_id: int, version_id: int) -> list[LessonFact]:
+def _lesson_facts(
+    db: Session,
+    organization_id: int,
+    version_id: int,
+    now: datetime,
+    today: date,
+) -> list[LessonFact]:
     rows = db.execute(
         select(
             SchedulerLessonV1.id,
@@ -266,6 +272,11 @@ def _lesson_facts(db: Session, organization_id: int, version_id: int) -> list[Le
         .where(
             SchedulerLessonV1.organization_id == organization_id,
             SchedulerLessonV1.version_id == version_id,
+            or_(
+                SchedulerLessonV1.ends_at <= now,
+                SchedulerLessonV1.school_date <= today,
+                SchedulerLessonLogV1.status == "OCCURRENCE",
+            ),
         )
     ).all()
     return [LessonFact(*row) for row in rows]
@@ -782,9 +793,7 @@ def _get_v1_schedule_health(
         weekly_fairness_spread=round(variance**0.5, 1),
         teacher_week_slots_avg=(round(week_total / teachers_total, 1) if teachers_total else 0.0),
         annual_class_average=round(blocks_count / classes_total, 1) if classes_total else 0.0,
-        annual_teacher_average=(
-            round(blocks_count / teachers_total, 1) if teachers_total else 0.0
-        ),
+        annual_teacher_average=(round(blocks_count / teachers_total, 1) if teachers_total else 0.0),
         teachers_total=teachers_total,
         period_start=period_start,
         period_end=period_end,
