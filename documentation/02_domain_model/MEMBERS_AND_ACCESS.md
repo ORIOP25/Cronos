@@ -93,7 +93,7 @@ Clerk webhook events use `received`, `processing`, `processed`, `ignored`, `retr
 1. Open `/members` as an administrator.
 2. Create, resend, block, restore, or retry a member action.
 3. Verify the local status and operation record.
-4. Test a teacher-only account on `/my-schedules` and `/config`.
+4. Test a teacher-only account on `/my-schedules` and `/my-availability`; `/config` redirects it to the teacher default route.
 
 ## Source Map
 

@@ -10,6 +10,8 @@ A escola cria os seus próprios tipos de sala, em vez de ficar presa a Normal, L
 **Origem:** item 6 dos pedidos da escola piloto (reunião de 13 de outubro de 2026). Decisões fechadas com o responsável de produto em 15 de outubro de 2026.
 A execução vive no [WBS](CLASS_HOME_ROOM_WBS.md).
 
+**Nota (Fase 4):** `constraint_policy.py` passou a `backend/app/scheduler/domain/room_eligibility.py`; a tabela `constraint` e a regra `specific_room` foram removidas (`0025_drop_constraint`). As regras de sala vivem em `school_rule` (ver [School Configuration](SCHOOL_CONFIGURATION.md#regras-da-escola)).
+
 ## Intended Reader
 
 Agentes que implementam e o responsável de produto.

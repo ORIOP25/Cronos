@@ -19,7 +19,7 @@ Read the [Glossary](../00_getting_started/GLOSSARY.md), [Data Model](../01_syste
 ## What the System Does
 
 The scheduler generates complete proposals and repairs published schedules.
-An administrator approves each proposal before publication. A partial candidate never represents success.
+An administrator approves each proposal before publication. A complete proposal and a partial proposal with unplaced hours can be approved after review (see [Partial schedules and the per-class deadline](#partial-schedules-and-the-per-class-deadline)).
 The engine preserves execution, curricular minutes, debt, and protected physical positions.
 
 ### Binding product decisions
@@ -35,8 +35,8 @@ The engine preserves execution, curricular minutes, debt, and protected physical
 | D07 | Search stops through proof, sufficient certified proximity, or low estimated additional return. A p95 never stops search. |
 | D08 | Apply a separate safety timeout. Interruption never proves infeasibility. |
 | D09 | The school defines the start, preferred completion, and absolute end dates. |
-| D10 | Initial generation must finish by the preferred date and seek earlier completion. |
-| D11 | Adaptive recovery progressively protects available margin. After the preferred date, reducing excess takes priority over editable-future disruption. |
+| D10 | Initial generation must finish by the preferred date and seek earlier completion. A class finishes between the preferred and hard end dates only with administrator authorization. |
+| D11 | Adaptive recovery progressively protects available margin. After the preferred date, reducing excess takes priority over editable-future disruption. It never places editable lessons after the preferred date without authorization. |
 | D12 | Improve the latest class completions first. Earlier classes can release capacity to help later classes. |
 | D13 | Do not delay a class merely to equalize dates without helping another class. |
 | D14 | The school defines the stability window. Count days present in the weekly grid, not calendar days. |
@@ -45,7 +45,7 @@ The engine preserves execution, curricular minutes, debt, and protected physical
 | D17 | One lesson can finish a module and start subsequent modules. Exact minute credits never overlap. |
 | D18 | Recalculate future modular projection automatically, including inside the window. Never rewrite execution evidence. |
 | D19 | The grid defines maximum capacity. The engine adds no implicit daily, weekly, or consecutive-load limit; it applies the limits and rules the school sets, such as class minutes per day and week, subject blocks, teacher hours and presence, and room rules. An empty limit means no limit. |
-| D20 | Mandatory unavailability excludes periods. An unfavorable preference still permits placement. |
+| D20 | Mandatory unavailability (a blank mark) excludes periods. A soft mark (Adicionais or Cargos) still permits placement. |
 | D21 | Between equivalent higher-priority solutions, reduce teacher gaps first, then class gaps. |
 | D22 | The school assigns each module's teacher (inheriting the class-subject link teacher when unset). The solver does not allocate teaching service. |
 | D23 | An administrator always starts generation. Events never start the solver automatically. |
@@ -58,7 +58,7 @@ The engine preserves execution, curricular minutes, debt, and protected physical
 | D30 | Preserve proposals and administrative approval. Generation never publishes automatically. |
 | D31 | Develop and verify locally first. Verify Railway and Cloudflare after a solid local release candidate. |
 | D32 | When a shared hour is contested, the teacher or class with less availability in the school year takes it while it is on pace with its remaining lessons. Ahead of pace, it loses that priority until the pace catches up. Priority never advances lessons. |
-| D33 | Construction avoids Evitar blocks. A teacher or class uses one only when its remaining lessons would not fit before the end of the school year without it. An Evitar block still counts as available time. |
+| D33 | Construction avoids soft blocks (Adicionais or Cargos). A teacher or class uses one only when its remaining lessons would not fit before the end of the school year without it. A soft block still counts as available time. |
 
 Out of scope: simultaneous schedule solves, automatic teacher selection, automatic publication, and compatibility with old database schemas.
 Do not introduce new microservices, another broker, another solver, or machine learning without concrete evidence.
@@ -67,7 +67,7 @@ Retain FastAPI, SQLAlchemy, PostgreSQL, Celery, Redis, React, and OR-Tools. Lock
 
 Organization-level schedule priorities, their measured proposal summaries, and the fallback notice are defined in the [Schedule Priorities Tech Spec](SCHEDULE_PRIORITIES_TECH_SPEC.md). When the weighted construction cannot follow those priorities, the proposal reports that directly and does not claim that it used recommended values. These preferences do not relax mandatory constraints or change the exact solver.
 
-The proposal summary reports the completion date, gap minutes, single-lesson day counts, availability preference minutes, avoidable home-room changes, weekly stability changes, subject-pace days, and update changes. Availability measurements count both Evitar and periods outside Preferencial. The frontend converts gap and preference minutes to hours for display; it does not alter the recorded values.
+The proposal summary reports the completion date, gap minutes, single-lesson day counts, availability preference minutes, avoidable home-room changes, weekly stability changes, subject-pace days, and update changes. Availability measurements count minutes in soft blocks (Adicionais and Cargos). The frontend converts gap and preference minutes to hours for display; it does not alter the recorded values.
 
 ## Why the Behavior Exists
 
@@ -214,8 +214,7 @@ Prevent duplicate credit through Sumário, substitution, and recovery for the sa
 ### Calendar and stability
 
 Validate `start_date <= preferred_end_date <= hard_end_date`.
-CompleteGeneration uses the preferred date as a mandatory limit.
-AdaptiveRecovery uses the absolute limit and penalizes excess beyond the preference.
+CompleteGeneration and AdaptiveRecovery stop each assignment at the preferred date. An assignment whose classes all have a deadline authorization may use the hard end date (see [Partial schedules and the per-class deadline](#partial-schedules-and-the-per-class-deadline)).
 `grid_dates` contains dates whose weekday exists in the school grid.
 Holidays block placement but do not change how grid days count toward stability.
 Only a published ACTIVE version creates protected dates. Initial generation has no protected dates.
@@ -263,7 +262,7 @@ x[a,p] in {0,1} = assignment placed in period
 `capacity.eligible_periods` supplies prevalidation, annual planning, placement, and oracle eligibility.
 Eligibility intersects dates, timezone, grid weekdays, mandatory availability, rooms, and fixed-resource occupancy.
 Unfavorable preferences add cost without excluding a placement in the exact model.
-The constructive routes skip an Evitar block in their first pass and repeat without that skip only when it refuses an option and the pass fails (D33).
+The constructive routes skip a soft block (Adicionais or Cargos) in their first pass and repeat without that skip only when it refuses an option and the pass fails (D33).
 New lessons cannot start before the final protected lesson ends.
 The validator independently recomputes eligibility. Never build the full annual assignment-period-room Cartesian product.
 Do not invent four-lesson daily, three-consecutive, or two-recovery limits.
@@ -409,7 +408,7 @@ no positive quota after the selected final week
 Weekly capacities subtract fixed occupancy for classes, teachers, and eligible room sets.
 Enough weekly capacity does not prove joint period feasibility. Detailed placement certifies the quota distribution.
 An earliest-week greedy hint seeds search without proving detailed feasibility.
-Chronological construction ranks each period's options by availability priority (D32), then by Evitar, then by progress fractions and `started_classes`.
+Chronological construction ranks each period's options by availability priority (D32), then by soft blocks (Adicionais or Cargos), then by progress fractions and `started_classes`.
 Adaptive recovery applies the same ranking to the editable future after it retains the valid published positions.
 The annual master minimizes the latest completion week, then waste.
 Incumbent pruning permits the same completion week so later quality components can improve.

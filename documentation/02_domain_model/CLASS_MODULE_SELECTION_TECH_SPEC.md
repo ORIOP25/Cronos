@@ -13,6 +13,8 @@ Define decisões de produto, modelo de dados, contratos, regras do motor, plano 
 Depois da implementação, os guias da secção [Documentação a atualizar](#documentação-a-atualizar) descrevem o comportamento.
 Este documento fica como registo das decisões.
 
+**Nota (Fase 1, F1-D22):** este documento mantém as decisões de outubro de 2026. Desde a Fase 1, cada módulo de uma ligação turma–disciplina tem professor, horas e ordem próprios opcionais; vazios herdam a ligação e o catálogo. Uma disciplina da turma pode ter vários professores (`curricular_assignment` por professor). As regras atuais estão em [Professional Education](PROFESSIONAL_EDUCATION.md) e no [Scheduler Engine](../03_scheduler_engine/README.md).
+
 ## Intended Reader
 
 Este documento destina-se a engenheiros backend, frontend e do motor de horários, e a revisores.

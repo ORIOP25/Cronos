@@ -10,6 +10,8 @@ A grelha chama-se sempre "Disponibilidade" e o requisito de sala da disciplina c
 **Data:** 15 de outubro de 2026. **Origem:** item 4 dos pedidos da escola piloto, reunião de 13 de outubro de 2026.
 O [WBS](TEACHER_AVAILABILITY_IMPORT_WBS.md) decompõe este documento em slices.
 
+**Nota (Fase 3):** este documento é o registo histórico das decisões de outubro de 2026. Desde a Fase 3 (`0017_availability_marks`), as marcas são **Aulas**, **Adicionais**, **Cargos** (só professores) e em branco. Os nomes antigos (`Preferencial`, `Neutro`, `Evitar`, `Impossível`) são recusados com erro. Ver [School Configuration](SCHOOL_CONFIGURATION.md#marcas-de-disponibilidade) e [Bulk Import CSV](../07_data_and_seed/BULK_IMPORT_CSV.md).
+
 ## Intended Reader
 
 Agentes que implementam e o responsável de produto.

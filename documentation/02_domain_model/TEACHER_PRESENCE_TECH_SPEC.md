@@ -10,6 +10,8 @@ O motor nunca gera nem repara um horário que quebre estas regras.
 **Origem:** item 5 dos pedidos da escola piloto (reunião de 13 de outubro de 2026). Decisões fechadas com o responsável de produto em 15 de outubro de 2026.
 A execução vive no [WBS](TEACHER_PRESENCE_WBS.md).
 
+**Nota (Fase 3):** este documento é o registo histórico das decisões de outubro de 2026. Onde diz `Impossível`, leia um bloco **em branco** da disponibilidade; as marcas atuais são **Aulas**, **Adicionais**, **Cargos** e em branco. Ver [Marcas de disponibilidade](SCHOOL_CONFIGURATION.md#marcas-de-disponibilidade).
+
 ## Intended Reader
 
 Agentes que implementam e o responsável de produto.
