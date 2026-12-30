@@ -73,7 +73,7 @@ flowchart TD
 - Tenant context is transaction-local through `set_config(..., true)`.
 - Production requires HTTPS origins and Clerk secrets.
 - CORS allows only configured origins and denies credentials.
-- CORS permits `Authorization` and `Content-Type`, and exposes `X-Request-ID`.
+- CORS permits `Authorization` and `Content-Type`, and exposes `X-Request-ID`. The browser keeps the preflight answer for two hours.
 - API responses set `nosniff`, `DENY`, `no-referrer`, and `Permissions-Policy`.
 - API responses set `Cache-Control: no-store` for paths under `/api/`.
 - The Clerk protect host appears in `script-src`, `connect-src`, and `frame-src`.

@@ -20,6 +20,8 @@ One Vite entry point serves the public marketing routes and authenticated applic
 ## Why the Behavior Exists
 
 Lazy route loading keeps the initial bundle small.
+`frontend/vite.config.js` puts the shared libraries in a `vendor` chunk, so a deploy that changes only the application leaves them in the browser cache.
+`_worker.js` sends a `Link: rel=preconnect` header with the application shell, so the connections to the API and to Clerk open before the JavaScript runs.
 React Query manages server state while component state handles form and view state.
 
 ## Components and Ownership
