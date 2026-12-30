@@ -78,13 +78,8 @@ def weekly_pulse(
 ) -> list[WeekPulse]:
     weeks = _weeks(first_week, last_week)
     by_week: dict[date, list[LessonFact]] = defaultdict(list)
-    week_starts: dict[date, date] = {}
     for fact in lessons:
-        start = week_starts.get(fact.school_date)
-        if start is None:
-            start = week_start(fact.school_date)
-            week_starts[fact.school_date] = start
-        by_week[start].append(fact)
+        by_week[week_start(fact.school_date)].append(fact)
     pulse = []
     for start in weeks:
         facts = by_week[start]

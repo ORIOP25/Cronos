@@ -586,6 +586,7 @@ def _get_v1_schedule_health(
     def lessons(*columns):
         return (
             select(*columns)
+            .select_from(SchedulerLessonV1)
             .join(
                 CurricularAssignment,
                 and_(
@@ -687,7 +688,7 @@ def _get_v1_schedule_health(
     conflicting_lessons: list[schemas.ScheduleConflictLesson] = []
     if duplicate_teacher_slots or duplicate_class_slots:
         conflict_rows = db.execute(
-            select(
+            lessons(
                 SchedulerLessonV1.id.label("lesson_id"),
                 LESSON_TEACHER_ID.label("teacher_id"),
                 SchedulerLessonV1.school_date,
@@ -696,14 +697,6 @@ def _get_v1_schedule_health(
                 models.Class.name.label("class_name"),
                 models.Teacher.name.label("teacher_name"),
                 models.Subject.name.label("subject_name"),
-            )
-            .join(
-                CurricularAssignment,
-                and_(
-                    SchedulerLessonV1.organization_id == CurricularAssignment.organization_id,
-                    SchedulerLessonV1.school_year_id == CurricularAssignment.school_year_id,
-                    SchedulerLessonV1.assignment_id == CurricularAssignment.id,
-                ),
             )
             .join(
                 models.Class,
@@ -745,8 +738,6 @@ def _get_v1_schedule_health(
                 ),
             )
             .where(
-                SchedulerLessonV1.organization_id == organization_id,
-                SchedulerLessonV1.version_id == version_id,
                 or_(
                     teacher_conflicts.c.teacher_id.is_not(None),
                     class_conflicts.c.class_id.is_not(None),
