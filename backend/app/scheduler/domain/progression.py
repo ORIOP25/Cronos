@@ -636,17 +636,22 @@ def _teacher_window_capacity(
         class_day_sets[class_id] = class_days
         union_days.update(class_days)
     total = 0
+    minutes_by_key: dict[tuple[int, frozenset[int], frozenset[frozenset[int]]], int] = {}
     for day in sorted(union_days):
         present_classes = [class_id for class_id in class_ids if day in class_day_sets[class_id]]
         teacher_impossible = calendar.teacher_impossible_on(teacher_id, day)
-        for slot in slots_by_weekday.get(day.weekday(), ()):
-            if slot.slot_id in teacher_impossible:
-                continue
-            if any(
-                slot.slot_id not in calendar.class_impossible_on(class_id, day)
-                for class_id in present_classes
-            ):
-                total += slot.minutes
+        class_impossible = frozenset(
+            calendar.class_impossible_on(class_id, day) for class_id in present_classes
+        )
+        key = (day.weekday(), teacher_impossible, class_impossible)
+        if key not in minutes_by_key:
+            minutes_by_key[key] = sum(
+                slot.minutes
+                for slot in slots_by_weekday.get(day.weekday(), ())
+                if slot.slot_id not in teacher_impossible
+                and any(slot.slot_id not in impossible for impossible in class_impossible)
+            )
+        total += minutes_by_key[key]
     return total
 
 

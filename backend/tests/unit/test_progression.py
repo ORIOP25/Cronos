@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 from dataclasses import replace
 from datetime import date, time, timedelta
 from types import SimpleNamespace
@@ -23,6 +24,9 @@ from app.scheduler.domain.progression import (
     Slot,
     SubjectInput,
     TeacherRef,
+    _days,
+    _slots_by_weekday,
+    _teacher_window_capacity,
     compute_progression,
 )
 from app.services.progression_service import _swapped_impossible
@@ -571,3 +575,98 @@ def test_hours_already_given_this_week_count_against_the_week_limit() -> None:
     result = _run(calendar, (_class(1, (_module(required_minutes=360),)),))
 
     assert result.classes[0].risk_status == RISK_DOES_NOT_FIT
+
+
+def _reference_teacher_window_capacity(
+    calendar: ProgressionCalendar,
+    class_ids: tuple[int, ...],
+    end: date,
+    slots_by_weekday,
+    days_cache,
+    teacher_id: int,
+) -> int:
+    class_day_sets: dict[int, set[date]] = {}
+    union_days: set[date] = set()
+    for class_id in class_ids:
+        class_days = set(_days(calendar, (class_id,), end, slots_by_weekday, days_cache))
+        class_day_sets[class_id] = class_days
+        union_days.update(class_days)
+    total = 0
+    for day in sorted(union_days):
+        present_classes = [class_id for class_id in class_ids if day in class_day_sets[class_id]]
+        teacher_impossible = calendar.teacher_impossible_on(teacher_id, day)
+        for slot in slots_by_weekday.get(day.weekday(), ()):
+            if slot.slot_id in teacher_impossible:
+                continue
+            if any(
+                slot.slot_id not in calendar.class_impossible_on(class_id, day)
+                for class_id in present_classes
+            ):
+                total += slot.minutes
+    return total
+
+
+def test_teacher_window_capacity_matches_reference_on_seeded_random_calendars() -> None:
+    rng = random.Random(20261230)
+    first = date(2026, 1, 5)
+    teacher_id = 99
+    for case in range(150):
+        slots = tuple(
+            Slot(
+                slot_id=index + 1,
+                weekday=rng.randint(0, 6),
+                minutes=rng.choice((30, 45, 50, 60, 90)),
+            )
+            for index in range(rng.randint(1, 12))
+        )
+        slot_ids = tuple(slot.slot_id for slot in slots)
+        span = rng.randint(1, 21)
+        end = first + timedelta(days=span)
+        days = tuple(first + timedelta(days=offset) for offset in range(span + 1))
+        class_count = rng.randint(1, 4)
+        class_ids = tuple(range(1, class_count + 1))
+        blocked_dates = frozenset(rng.sample(days, rng.randint(0, min(4, len(days)))))
+        class_blocked = {}
+        class_impossible = {}
+        class_dated = {}
+        for class_id in class_ids:
+            class_blocked[class_id] = frozenset(
+                rng.sample(days, rng.randint(0, min(3, len(days))))
+            )
+            class_impossible[class_id] = frozenset(
+                rng.sample(slot_ids, rng.randint(0, min(3, len(slot_ids))))
+            )
+            for _ in range(rng.randint(1, 3)):
+                class_dated[(class_id, rng.choice(days))] = frozenset(
+                    rng.sample(slot_ids, rng.randint(0, min(3, len(slot_ids))))
+                )
+        teacher_impossible = {
+            teacher_id: frozenset(rng.sample(slot_ids, rng.randint(0, min(3, len(slot_ids)))))
+        }
+        teacher_dated = {
+            (teacher_id, rng.choice(days)): frozenset(
+                rng.sample(slot_ids, rng.randint(0, min(3, len(slot_ids))))
+            )
+            for _ in range(rng.randint(1, 3))
+        }
+        calendar = ProgressionCalendar(
+            today=first,
+            start_date=first,
+            preferred_end_date=end,
+            hard_end_date=end,
+            slots=slots,
+            blocked_dates=blocked_dates,
+            class_blocked_dates=class_blocked,
+            class_impossible_slots=class_impossible,
+            teacher_impossible_slots=teacher_impossible,
+            class_dated_slots=class_dated,
+            teacher_dated_slots=teacher_dated,
+        )
+        slots_by_weekday = _slots_by_weekday(calendar)
+        expected = _reference_teacher_window_capacity(
+            calendar, class_ids, end, slots_by_weekday, {}, teacher_id
+        )
+        actual = _teacher_window_capacity(
+            calendar, class_ids, end, slots_by_weekday, {}, teacher_id
+        )
+        assert actual == expected, f"case {case}"
