@@ -136,7 +136,7 @@ function isClerkImageUrl(parsedUrl) {
   return parsedUrl.hostname === 'img.clerk.com'
 }
 
-function isBenignAbortedRequest({ method, url }, { baseUrl }) {
+function isBenignAbortedRequest({ method, url, cancelledByNavigation }, { baseUrl }) {
   const parsedUrl = parseUrl(url, baseUrl)
   if (!parsedUrl) return false
   if (
@@ -159,6 +159,9 @@ function isBenignAbortedRequest({ method, url }, { baseUrl }) {
   return isClerkHostedUrl(parsedUrl) && (
     method.toUpperCase() === 'GET'
     || (method.toUpperCase() === 'POST' && /^\/v1\/client\/sessions\/[^/]+\/touch$/.test(parsedUrl.pathname))
+    // The next page asks for its own session token, so losing this one changes nothing.
+    || (cancelledByNavigation === true && method.toUpperCase() === 'POST'
+      && /^\/v1\/client\/sessions\/[^/]+\/tokens$/.test(parsedUrl.pathname))
   )
 }
 
@@ -204,7 +207,7 @@ export function getRequestFailureError(requestFailure, { baseUrl, observedOption
   const errorText = normalizedText(requestFailure.errorText || 'unknown error')
   if (
     errorText.includes(ABORTED_ERROR)
-    && isBenignAbortedRequest({ method, url }, { baseUrl })
+    && isBenignAbortedRequest({ method, url, cancelledByNavigation: requestFailure.cancelledByNavigation }, { baseUrl })
   ) {
     return null
   }

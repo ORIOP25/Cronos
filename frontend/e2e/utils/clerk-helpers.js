@@ -75,11 +75,18 @@ export function attachRuntimeGuards(page) {
       throw new Error(error)
     }
   })
+  let navigations = 0
+  const navigationsAtStart = new WeakMap()
+  page.on('request', (request) => {
+    if (request.isNavigationRequest()) navigations += 1
+    navigationsAtStart.set(request, navigations)
+  })
   page.on('requestfailed', (request) => {
     const error = getRequestFailureError({
       method: request.method(),
       url: request.url(),
       errorText: request.failure()?.errorText,
+      cancelledByNavigation: navigationsAtStart.get(request) < navigations,
     }, { baseUrl: E2E_BASE_URL })
     if (error) {
       throw new Error(error)
