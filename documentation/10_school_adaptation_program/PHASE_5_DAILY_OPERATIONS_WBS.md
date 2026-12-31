@@ -83,7 +83,7 @@ Feitas a 26 de dezembro de 2026, em bases descartáveis: o ano real de 36 turmas
 | Ficheiro | Porque muda | Slice |
 | :--- | :--- | :--- |
 | `services/meeting_service.py` (`_compute_impact`), `features/roles/MeetingsSection.jsx` | O efeito de uma reunião não mostra as aulas de grupo | S4 |
-| `D/rule_shortfalls.py` (`schedule_exceptions`), `DraftPanel.jsx` | Furo aberto por uma troca de dia | S7 |
+| `D/rule_shortfalls.py` (`schedule_exceptions`), `DraftPanel.jsx` | Tempo livre aberto por uma troca de dia | S7 |
 | `D/candidate.py` (`rooms_in_shared_use`) | Compara cada aula com todas as da sala no ano: agrupar por dia | S9 |
 | `alembic 0010`, `services/settings_service.py`, `endpoints/org_settings.py`, `backend/scripts/privacy.py`, `_worker.js`, `nginx.conf`, `nginx.ci.conf`, `App.jsx`, `securityHeaders.test.js` | Modelo do link público, a repetir para as salas | S16, S17 |
 

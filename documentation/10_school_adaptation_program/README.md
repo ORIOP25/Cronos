@@ -370,7 +370,7 @@ Gerado localmente no mesmo horizonte das fases 4 a 6 (arranque 4 jan. 2027, fim 
 #### 4. Revisão global de textos, glossário e guias
 
 - **Glossário e guias (`02`, `03`, `04`, `05`, `06`, `09`):** revistos como um todo e alinhados com o código final em `main` (27 ficheiros atualizados para remover referências antigas a `constraint`/marcas antigas/D10/D11/D22 e completar rotas, códigos de erro, remoção de edifícios, tarefas Beat e privacidade). `GLOSSARY.md` conferido sem contradições.
-- **Auditoria aos textos da interface (só de leitura, sem alterar ecrãs):** o vocabulário está coerente em quase toda a aplicação; foram anotados 4 pequenos textos antigos em `DraftPanel.jsx` e `lessonEditLabels.js` ("blocos a evitar", "Hora a evitar pelo professor" e uso de "furo" em vez de "tempo livre") para decisão do responsável antes de qualquer alteração visual.
+- **Auditoria aos textos da interface (só de leitura, sem alterar ecrãs):** o vocabulário está coerente em quase toda a aplicação; foram anotados 4 pequenos textos antigos em `DraftPanel.jsx` e `lessonEditLabels.js` ("blocos a evitar", "Hora a evitar pelo professor" e uso de "furo" em vez de "tempo livre") para decisão do responsável antes de qualquer alteração visual. O responsável aprovou as versões novas a 31 de dezembro de 2026: "blocos Adicionais", "Bloco Adicional do professor", "Abre um tempo livre na turma" e "Tempo livre aberto por uma troca de dia".
 
 ## Source Map
 

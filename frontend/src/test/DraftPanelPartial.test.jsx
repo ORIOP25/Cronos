@@ -582,7 +582,7 @@ describe('DraftPanel class hour rules (Phase 4 S8)', () => {
     fireEvent.click(within(exceptions).getByText('Exceções (3)'))
     expect(exceptions).toHaveTextContent('10A · 15/01/2027 · Dia curto: 2 horas')
     expect(exceptions).toHaveTextContent('Turma 8 · 18/01/2027 · Dia curto: 1 hora')
-    expect(exceptions).toHaveTextContent('10A · 20/01/2027 · Furo aberto por uma troca de dia: 1 hora')
+    expect(exceptions).toHaveTextContent('10A · 20/01/2027 · Tempo livre aberto por uma troca de dia: 1 hora')
     expect(screen.getByRole('region', { name: 'Exceções' })).toHaveAttribute('tabindex', '0')
     const rules = screen.getByTestId('proposal-rule-shortfalls')
     expect(rules).not.toHaveAttribute('open')

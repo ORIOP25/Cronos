@@ -150,7 +150,7 @@ describe('CreateLessonModal', () => {
     expect(artsRow).toHaveTextContent('1,5 horas por dar')
     expect(artsRow).toHaveTextContent('Conta 50 minutos')
     expect(artsRow).toHaveTextContent('Com 10.º MAS')
-    const notice = within(artsRow).getByText('Abre um furo')
+    const notice = within(artsRow).getByText('Abre um tempo livre na turma')
     expect(notice.className).toMatch(/warning/)
 
     expect(screen.getByText(
