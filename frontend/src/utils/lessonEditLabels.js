@@ -25,8 +25,8 @@ const REASON_LABELS = {
 }
 
 const NOTICE_LABELS = {
-  TEACHER_DISCOURAGED: 'Hora a evitar pelo professor',
-  CLASS_GAP: 'Abre um furo',
+  TEACHER_DISCOURAGED: 'Bloco Adicional do professor',
+  CLASS_GAP: 'Abre um tempo livre na turma',
   OTHER_ROOM: 'Muda de sala',
   SHORT_DAY: 'Deixa um dia curto',
   GROUP_DAY_HOURS: 'Dia com muitas horas por causa de um grupo',
@@ -45,7 +45,7 @@ const labelOf = (labels, code) => (
 
 export const reasonLabel = (code) => labelOf(REASON_LABELS, code)
 const noticeLabel = (code) => labelOf(NOTICE_LABELS, code)
-/** The notices of one place in one sentence: "Muda de sala, abre um furo". */
+/** The notices of one place in one sentence: "Muda de sala, abre um tempo livre na turma". */
 export const noticesText = (codes) => (codes ?? []).map((code, index) => (
   index === 0 ? noticeLabel(code) : lowerFirst(noticeLabel(code))
 )).join(', ')

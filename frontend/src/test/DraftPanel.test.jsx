@@ -374,7 +374,7 @@ describe('DraftPanel', () => {
     )
 
     expect(screen.getByText(/aulas fora da sala da turma/)).toHaveTextContent('2 aulas fora da sala da turma')
-    expect(screen.getByText(/em blocos a evitar/)).toHaveTextContent('1,5 h em blocos a evitar')
+    expect(screen.getByText(/em blocos Adicionais/)).toHaveTextContent('1,5 h em blocos Adicionais')
   })
 
   it('uses the singular for one home-room miss', () => {
@@ -402,7 +402,7 @@ describe('DraftPanel', () => {
       />
     )
 
-    expect(screen.getByText(/em blocos a evitar/)).toHaveTextContent(`${expected} em blocos a evitar`)
+    expect(screen.getByText(/em blocos Adicionais/)).toHaveTextContent(`${expected} em blocos Adicionais`)
   })
 
   it('hides the home-room misses and the preference cost on an outdated proposal', () => {
@@ -422,7 +422,7 @@ describe('DraftPanel', () => {
 
     expect(screen.getByTestId('stale-proposal-warning')).toBeInTheDocument()
     expect(screen.queryByText(/aulas fora da sala da turma/)).toBeNull()
-    expect(screen.queryByText(/em blocos a evitar/)).toBeNull()
+    expect(screen.queryByText(/em blocos Adicionais/)).toBeNull()
   })
 
   it('omits the home-room and preference metrics when the proposal does not report them', () => {
@@ -435,7 +435,7 @@ describe('DraftPanel', () => {
     )
 
     expect(screen.queryByText(/aulas? fora da sala da turma/)).toBeNull()
-    expect(screen.queryByText(/em blocos a evitar/)).toBeNull()
+    expect(screen.queryByText(/em blocos Adicionais/)).toBeNull()
   })
 
   it('compares all priority measures with the published schedule and shows the fallback notice', () => {
@@ -525,7 +525,7 @@ describe('DraftPanel', () => {
     const table = screen.getByRole('table', { name: 'Resumo das prioridades do horário' })
     expect(within(table).queryByRole('columnheader', { name: 'Horário publicado' })).not.toBeInTheDocument()
     expect(within(table).getAllByRole('row')).toHaveLength(13)
-    expect(screen.getByText('em blocos a evitar').parentElement).toHaveTextContent('1,5 h')
+    expect(screen.getByText('em blocos Adicionais').parentElement).toHaveTextContent('1,5 h')
     expect(screen.queryByText(/Não foi possível seguir as prioridades/)).not.toBeInTheDocument()
   })
 

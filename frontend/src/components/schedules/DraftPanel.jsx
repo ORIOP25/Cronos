@@ -42,7 +42,7 @@ const RULE_CAUSE_ADVICE = {
   SHORT_DAY: ` para não ficar com um dia curto. Reveja os mínimos ${CLASS_HOURS_PLACE}.`,
   CLASS_LUNCH: `. Reveja os turnos de almoço ${CLASS_HOURS_PLACE}.`,
 }
-const EXCEPTION_LABELS = { SHORT_DAY: 'Dia curto', SWAP_GAP: 'Furo aberto por uma troca de dia' }
+const EXCEPTION_LABELS = { SHORT_DAY: 'Dia curto', SWAP_GAP: 'Tempo livre aberto por uma troca de dia' }
 const EXTRA_LESSON_REASON = 'as horas da disciplina já estão todas ocupadas. A aula mantém-se'
 
 const pastLessonsWithoutCreditLabel = (count) => (count === 1
@@ -737,7 +737,7 @@ const DraftPanel = ({
               )}
               {typeof metrics.preference_cost_minutes === 'number' && (
                 <span>
-                  <strong>{preferenceHoursFormatter.format(metrics.preference_cost_minutes / 60)} h</strong> em blocos a evitar
+                  <strong>{preferenceHoursFormatter.format(metrics.preference_cost_minutes / 60)} h</strong> em blocos Adicionais
                 </span>
               )}
             </div>

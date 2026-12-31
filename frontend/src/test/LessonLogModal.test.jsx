@@ -456,7 +456,7 @@ describe('LessonLogModal remove entry', () => {
 
     const host = document.querySelector('[data-rht-toaster]')
     expect(await within(host).findByText(
-      'Aula removida. As horas ficaram por colocar. Abre um furo, deixa um dia curto.',
+      'Aula removida. As horas ficaram por colocar. Abre um tempo livre na turma, deixa um dia curto.',
     )).toBeInTheDocument()
   })
 

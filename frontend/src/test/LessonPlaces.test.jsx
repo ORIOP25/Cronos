@@ -110,11 +110,11 @@ describe('LessonPlaces', () => {
     expect(free).toHaveAttribute('aria-pressed', 'false')
 
     const noted = screen.getByRole('button', {
-      name: 'Mover para quarta 16, 09:30, Sala C, Muda de sala, abre um furo',
+      name: 'Mover para quarta 16, 09:30, Sala C, Muda de sala, abre um tempo livre na turma',
     })
     expect(noted).toHaveTextContent('Mover para aqui')
     expect(noted).toHaveTextContent('Sala C')
-    expect(noted).toHaveTextContent('Muda de sala, abre um furo')
+    expect(noted).toHaveTextContent('Muda de sala, abre um tempo livre na turma')
 
     const blocked = screen.getByText('Turma ocupada')
     expect(blocked.closest('td')).toHaveAttribute('title', 'Sem sala livre')
@@ -330,7 +330,7 @@ describe('LessonPlaces', () => {
     }))
     const host = document.querySelector('[data-rht-toaster]')
     expect(await within(host).findByText(
-      'Aula removida. As horas ficaram por colocar. Abre um furo, deixa um dia curto.',
+      'Aula removida. As horas ficaram por colocar. Abre um tempo livre na turma, deixa um dia curto.',
     )).toBeInTheDocument()
     expect(onClose).toHaveBeenCalledWith({ weekStart: '2026-09-14', date: '2026-09-15' })
   })
