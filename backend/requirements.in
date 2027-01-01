@@ -4,7 +4,7 @@ celery==5.7.0
 clerk-backend-api==7.3.0
 defusedxml==0.7.1
 email-validator==2.4.0
-fastapi==0.168.4
+fastapi==0.170.1
 holidays==0.111
 httpx==0.29.0
 limits==5.8.0
